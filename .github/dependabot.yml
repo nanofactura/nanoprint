@@ -17,6 +17,12 @@ updates:
       # svelte-check does not accept TypeScript 7 yet.
       - dependency-name: typescript
         update-types: ['version-update:semver-major']
+      # `tauri build` refuses an API or CLI whose minor version differs from the tauri crate's,
+      # which waits on tray-icon (see the cargo section). Move them together by hand.
+      - dependency-name: '@tauri-apps/api'
+        update-types: ['version-update:semver-major', 'version-update:semver-minor']
+      - dependency-name: '@tauri-apps/cli'
+        update-types: ['version-update:semver-major', 'version-update:semver-minor']
 
   # The website (landing/) has its own package and lock file.
   - package-ecosystem: npm
