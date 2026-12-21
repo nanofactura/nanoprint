@@ -484,6 +484,34 @@ mod tests {
         assert_eq!(request.job_name.as_deref(), Some("Ticket"));
     }
 
+    /// RUSTSEC-2026-0650: before `serde_json` 1.0.157, objects keyed
+    /// `$serde_json::private::RawValue` nested past its depth limit and overflowed the stack. Tauri
+    /// turns on `raw_value`, and the server parses before it asks for permission, so any page could
+    /// have crashed NanoPrint.
+    #[test]
+    fn survives_raw_values_nested_past_the_depth_limit() {
+        // The server's message size limit, which is also the stack size of Tokio's workers.
+        const LIMIT: usize = 2 * 1024 * 1024;
+        let mut message = String::from("1");
+        loop {
+            let text = format!("{}{message}{}", "[".repeat(120), "]".repeat(120))
+                .replace('\\', "\\u005c")
+                .replace('"', "\\u0022");
+            let nested = format!(r#"{{"$serde_json::private::RawValue":"{text}"}}"#);
+            if nested.len() > LIMIT {
+                break;
+            }
+            message = nested;
+        }
+        let parsed = std::thread::Builder::new()
+            .stack_size(LIMIT)
+            .spawn(move || parse(&message))
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(parsed, Err(Error::Malformed));
+    }
+
     #[test]
     fn builds_responses() {
         let parsed = |text: String| serde_json::from_str::<Value>(&text).unwrap();

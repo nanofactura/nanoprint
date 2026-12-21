@@ -7,6 +7,12 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Security
+
+- serde_json 1.0.157 (RUSTSEC-2026-0650). Any web page could crash NanoPrint, before it asked for
+  permission, with a message that nested past serde_json's depth limit. The other advisories fixed
+  in that release (RUSTSEC-2026-0649 and -0659) did not affect NanoPrint.
+
 ## [0.6.0] - 2026-11-24
 
 ### Added
