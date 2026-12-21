@@ -19,3 +19,5 @@ thiserror = "2"
 
 [dev-dependencies]
 proptest = { version = "1", default-features = false, features = ["std"] }
+# Tauri turns this on in the app; the tests parse with it on too.
+serde_json = { version = "1", features = ["raw_value"] }
