@@ -51,7 +51,7 @@ export default defineConfig({
     port: 1420,
     strictPort: true,
     host: host ?? '127.0.0.1',
-    hmr: host ? { protocol: 'ws', host, port: 1421 } : undefined,
+    ws: host ? { protocol: 'ws', host, port: 1421 } : undefined,
     // The website (landing/) is a separate project: its builds must not reload the app.
     watch: { ignored: ['**/src-tauri/**', '**/target/**', '**/landing/**'] },
   },
