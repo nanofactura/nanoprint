@@ -204,7 +204,10 @@ carries X.509 name constraints limiting it to those loopback names and a path le
   is recorded in `replaced.json` first and leaves the trust store with the next install; it stays
   recorded until its removal succeeds, across restarts.
 - The `wss://` server uses rustls with the `ring` provider, TLS 1.3 only, on the secure ports
-  `8181, 8282, 8383, 8484`.
+  `8181, 8282, 8383, 8484`. rustls deprecates `ring` because it lacks post-quantum key exchange,
+  which protects traffic recorded on a network; this traffic stays on loopback. The alternative,
+  `aws-lc-rs`, would add a much larger C library to the build and the binary. LAN mode will need
+  to revisit this choice.
 - The panel shows whether the computer trusts the authority and installs or removes it on request
   (`src-tauri/src/trust.rs`), with the system's own confirmation: `certutil -user` on Windows,
   `security` on the macOS login keychain, NSS `certutil` on the Chromium shared database on Linux.

@@ -153,7 +153,13 @@ pub fn server_config(
     Ok(Arc::new(config))
 }
 
-fn provider() -> Arc<CryptoProvider> {
+/// The `ring` provider. rustls 0.23.48 deprecates it because `ring` has no post-quantum key
+/// exchange, which protects traffic recorded on a network for later decryption; this server
+/// listens only on loopback, where it adds nothing. The provider that has it, `aws-lc-rs`, would
+/// add a much larger C library to the build and the binary. Revisit before a listener leaves
+/// loopback (LAN mode).
+#[allow(deprecated)]
+pub(crate) fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
 
