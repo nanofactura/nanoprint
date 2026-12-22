@@ -7,6 +7,8 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-22
+
 ### Added
 
 - Pages can tell whether a ticket printed. After `qz.printers.startListening()`, NanoPrint sends
@@ -173,7 +175,8 @@ First public release.
 - Windows uninstaller cleanup: removes the certificate from the trust store and the signing key
   when the user deletes NanoPrint's data.
 
-[Unreleased]: https://github.com/nanofactura/nanoprint/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/nanofactura/nanoprint/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/nanofactura/nanoprint/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/nanofactura/nanoprint/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/nanofactura/nanoprint/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/nanofactura/nanoprint/compare/v0.3.0...v0.4.0
