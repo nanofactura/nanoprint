@@ -6,12 +6,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use futures_util::future::BoxFuture;
+use futures_util::future::{self, BoxFuture};
+use serde_json::Value;
 use tauri::{AppHandle, Manager};
 use tokio::sync::broadcast;
 
 use crate::{
     identity::Identity,
+    monitor::{Listened, Monitor, Subscription},
     onboarding,
     permissions::Permissions,
     printers::{
@@ -19,7 +21,7 @@ use crate::{
         network::{Links, NetworkPrinter},
     },
     protocol::{PrintRequest, PrinterTarget},
-    server::{Agent, Printer, Rejection},
+    server::{Agent, Listener, Printer, PrinterDetails, Rejection},
     settings::{Settings, SettingsStore},
     store::{Decision, Event, EventKind, Store},
     updates::Updates,
@@ -32,12 +34,17 @@ const JOBS_PER_MINUTE: usize = 30;
 const REJECTIONS_PER_MINUTE: usize = 20;
 /// How long the system's printer list is reused (see [`PrinterCache`]).
 const PRINTER_LIST_TTL: Duration = Duration::from_secs(30);
+/// How long `printers.detail` waits for the system to count a printer's queue.
+const QUEUE_COUNT_TIMEOUT: Duration = Duration::from_secs(2);
 const MINUTE: Duration = Duration::from_secs(60);
+/// What a page is told about a printer it may not use, or that does not exist.
+const PRINTER_NOT_FOUND: &str = "Specified printer could not be found.";
 
 pub struct AppAgent {
     store: Arc<Store>,
     permissions: Arc<Permissions>,
     printers: Arc<PrinterCache>,
+    monitor: Arc<Monitor>,
     recent_jobs: Mutex<HashMap<String, RecentJobs>>,
     recent_rejections: Mutex<VecDeque<(Instant, Option<String>, Rejection)>>,
     app: AppHandle,
@@ -70,6 +77,7 @@ impl AppAgent {
             store,
             permissions,
             printers,
+            monitor: Arc::default(),
             recent_jobs: Mutex::default(),
             recent_rejections: Mutex::default(),
             app,
@@ -79,6 +87,17 @@ impl AppAgent {
     /// The current preferences, which say the printers web pages may use (Printers tab).
     fn settings(&self) -> Settings {
         self.app.state::<SettingsStore>().get()
+    }
+
+    /// The printers web pages may use.
+    fn offered(&self) -> BoxFuture<'static, Result<Vec<Destination>, String>> {
+        let cache = Arc::clone(&self.printers);
+        let settings = self.settings();
+        Box::pin(async move {
+            let mut printers = all_printers(&cache, &settings).await?;
+            printers.retain(|printer| settings.shares(&printer.printer()));
+            Ok(printers)
+        })
     }
 
     /// Whether a refused connection should go into the history (see [`REJECTIONS_PER_MINUTE`]).
@@ -163,17 +182,8 @@ impl Agent for AppAgent {
     /// The printers web pages may see: those the system reports or the user added, and the user
     /// offers them.
     fn printers(&self) -> BoxFuture<'static, Result<Vec<Printer>, String>> {
-        let cache = Arc::clone(&self.printers);
-        let settings = self.settings();
-        Box::pin(async move {
-            let mut printers: Vec<_> = all_printers(&cache, &settings)
-                .await?
-                .iter()
-                .map(Destination::printer)
-                .collect();
-            printers.retain(|printer| settings.shares(printer));
-            Ok(printers)
-        })
+        let offered = self.offered();
+        Box::pin(async move { Ok(offered.await?.iter().map(Destination::printer).collect()) })
     }
 
     fn print(&self, origin: &str, request: PrintRequest) -> BoxFuture<'static, Result<(), String>> {
@@ -181,6 +191,7 @@ impl Agent for AppAgent {
         self.app.state::<Updates>().printed();
         let store = Arc::clone(&self.store);
         let cache = Arc::clone(&self.printers);
+        let monitor = Arc::clone(&self.monitor);
         let links = Arc::clone(&self.app.state::<Arc<Links>>());
         let settings = self.settings();
         let origin = origin.to_owned();
@@ -218,15 +229,137 @@ impl Agent for AppAgent {
                     .err()
                     .map(|failure| failure.history.as_str()),
             };
-            if result.is_ok() {
-                record(&store, EventKind::JobPrinted, &event);
-                if let Err(error) = store.touch(&origin) {
-                    log::warn!("could not update usage for {origin}: {error}");
+            match &result {
+                Ok(delivered) => {
+                    record(&store, EventKind::JobPrinted, &event);
+                    if let Err(error) = store.touch(&origin) {
+                        log::warn!("could not update usage for {origin}: {error}");
+                    }
+                    match delivered {
+                        (Destination::System(printer), Some(job)) => {
+                            monitor.printed(&origin, &printer.name, *job, &job_name);
+                        }
+                        (Destination::System(_), None) => {}
+                        (Destination::Network(printer), _) => {
+                            monitor.sent(&origin, &printer.name, &job_name);
+                        }
+                    }
                 }
-            } else {
-                record(&store, EventKind::JobFailed, &event);
+                Err(_) => record(&store, EventKind::JobFailed, &event),
             }
-            result.map_err(|failure| failure.message)
+            result.map(drop).map_err(|failure| failure.message)
+        })
+    }
+
+    fn details(&self) -> BoxFuture<'static, Result<Vec<PrinterDetails>, String>> {
+        let offered = self.offered();
+        Box::pin(async move {
+            let offered = offered.await?;
+            let counts = offered.iter().map(|destination| async move {
+                let Destination::System(printer) = destination else {
+                    return None;
+                };
+                let name = printer.name.clone();
+                let counted =
+                    tauri::async_runtime::spawn_blocking(move || printers::waiting_jobs(&name));
+                match tokio::time::timeout(QUEUE_COUNT_TIMEOUT, counted).await {
+                    Ok(Ok(Ok(count))) => Some(count),
+                    Ok(Ok(Err(error))) => {
+                        log::debug!("could not count the jobs of {}: {error}", printer.name);
+                        None
+                    }
+                    Ok(Err(_)) | Err(_) => None,
+                }
+            });
+            let counts = future::join_all(counts).await;
+            Ok(offered
+                .iter()
+                .zip(counts)
+                .map(|(destination, jobs)| PrinterDetails {
+                    printer: destination.printer(),
+                    jobs,
+                })
+                .collect())
+        })
+    }
+
+    fn listen(
+        &self,
+        origin: &str,
+        printers: Option<Vec<String>>,
+    ) -> BoxFuture<'static, Result<Box<dyn Listener>, String>> {
+        let offered = self.offered();
+        let monitor = Arc::clone(&self.monitor);
+        let app = self.app.clone();
+        let origin = origin.to_owned();
+        Box::pin(async move {
+            let offered = offered.await?;
+            let listened = |destination: &Destination| Listened {
+                name: destination.printer().name,
+                system: matches!(destination, Destination::System(_)),
+            };
+            let every = printers.is_none();
+            let listened = match printers {
+                None => offered.iter().map(listened).collect(),
+                Some(names) => names
+                    .iter()
+                    .map(|name| {
+                        offered
+                            .iter()
+                            .find(|destination| destination.printer().name == *name)
+                            .map(listened)
+                            .ok_or_else(|| PRINTER_NOT_FOUND.to_owned())
+                    })
+                    .collect::<Result<Vec<_>, _>>()?,
+            };
+            let names: Vec<_> = listened
+                .iter()
+                .map(|printer| printer.name.clone())
+                .collect();
+            let subscription = monitor.subscribe(&origin, listened, every).await?;
+            log::info!("{origin} listens to the status of {}", names.join(", "));
+            Ok(Box::new(AppListener { subscription, app }) as Box<dyn Listener>)
+        })
+    }
+
+    fn clear_queue(
+        &self,
+        origin: &str,
+        printer: Option<String>,
+        job: Option<u32>,
+    ) -> BoxFuture<'static, Result<(), String>> {
+        let offered = self.offered();
+        let monitor = Arc::clone(&self.monitor);
+        let origin = origin.to_owned();
+        Box::pin(async move {
+            if let Some(name) = &printer {
+                let offered = offered.await?;
+                if offered.iter().all(|known| known.printer().name != *name) {
+                    return Err(PRINTER_NOT_FOUND.into());
+                }
+            }
+            let jobs = monitor.cancel(&origin, printer.as_deref(), job);
+            if job.is_some() && jobs.is_empty() {
+                return Err("Specified job could not be found.".into());
+            }
+            let mut failure = None;
+            for (printer, job) in jobs {
+                let name = printer.clone();
+                let canceled =
+                    tauri::async_runtime::spawn_blocking(move || printers::cancel(&name, job))
+                        .await
+                        .map_err(|error| error.to_string())
+                        .and_then(|canceled| canceled.map_err(|error| error.to_string()));
+                monitor.canceled(&printer, job, canceled.is_ok());
+                match canceled {
+                    Ok(()) => log::info!("{origin} canceled job {job} on {printer}"),
+                    Err(error) => {
+                        log::info!("could not cancel job {job} on {printer}: {error}");
+                        failure.get_or_insert(error);
+                    }
+                }
+            }
+            failure.map_or(Ok(()), Err)
         })
     }
 
@@ -249,6 +382,34 @@ impl Agent for AppAgent {
 
     fn certificate_refused(&self) {
         onboarding::certificate_refused(&self.app);
+    }
+}
+
+/// The events of a page that listens. A printer the user keeps from sites after the page started
+/// listening says nothing more.
+struct AppListener {
+    subscription: Subscription,
+    app: AppHandle,
+}
+
+impl Listener for AppListener {
+    fn next(&mut self) -> BoxFuture<'_, Option<Value>> {
+        Box::pin(async move {
+            loop {
+                let event = self.subscription.next().await?;
+                let settings = self.app.state::<SettingsStore>().get();
+                let hidden = event["printerName"]
+                    .as_str()
+                    .is_some_and(|name| settings.shared_printers.get(name) == Some(&false));
+                if !hidden {
+                    return Some(event);
+                }
+            }
+        })
+    }
+
+    fn send_status(&self) {
+        self.subscription.send_status();
     }
 }
 
@@ -275,14 +436,15 @@ impl Failure {
     }
 }
 
-/// Sends the job to the printer queue, or straight to a network printer.
+/// Sends the job to the printer queue, or straight to a network printer. Returns where it went,
+/// and its id in the system's queue.
 async fn deliver(
     cache: &PrinterCache,
     links: &Links,
     settings: &Settings,
     request: PrintRequest,
     job_name: &str,
-) -> Result<(), Failure> {
+) -> Result<(Destination, Option<u32>), Failure> {
     // Only printers the operating system reports or the user added can be used: the name never
     // reaches the spooler unless it matches one exactly, and a page's address must be one the
     // user added.
@@ -290,9 +452,7 @@ async fn deliver(
         PrinterTarget::Name(name) => find_printer(cache, settings, name)
             .await
             .map_err(Failure::system)?
-            .ok_or_else(|| {
-                Failure::coded("printer_not_found", "Specified printer could not be found.")
-            })?,
+            .ok_or_else(|| Failure::coded("printer_not_found", PRINTER_NOT_FOUND))?,
         PrinterTarget::Host { host, port } => settings
             .network_printers
             .iter()
@@ -308,17 +468,15 @@ async fn deliver(
     };
     // A printer kept from web pages does not exist as far as the page knows.
     if !settings.shares(&destination.printer()) {
-        return Err(Failure::coded(
-            "printer_hidden",
-            "Specified printer could not be found.",
-        ));
+        return Err(Failure::coded("printer_hidden", PRINTER_NOT_FOUND));
     }
     let data = request
         .data
         .repeat(usize::try_from(request.copies).unwrap_or(1));
-    send(links, destination, job_name.to_owned(), data)
+    let job = send(links, destination.clone(), job_name.to_owned(), data)
         .await
-        .map_err(Failure::system)
+        .map_err(Failure::system)?;
+    Ok((destination, job))
 }
 
 /// A printer jobs can go to.
@@ -372,17 +530,19 @@ pub async fn find_printer(
     Ok(cache.find(name).await?.map(Destination::System))
 }
 
-/// Prints `data` as one raw job. The error is the system's message.
+/// Prints `data` as one raw job. Returns the job's id in the system's queue, if it went through
+/// one. The error is the system's message.
 pub async fn send(
     links: &Links,
     destination: Destination,
     job_name: String,
     data: Vec<u8>,
-) -> Result<(), String> {
+) -> Result<Option<u32>, String> {
     match destination {
         Destination::Network(printer) => links
             .send(&printer, &data)
             .await
+            .map(|()| None)
             .map_err(|error| format!("{}: {error}", printer.address())),
         Destination::System(printer) => tauri::async_runtime::spawn_blocking(move || {
             printers::print_raw(&printer.name, &job_name, &data)
@@ -481,7 +641,9 @@ mod tests {
     async fn deliver_to(settings: &Settings, printer: PrinterTarget) -> Result<(), Failure> {
         // Network printers are found without listing the system's printers.
         let cache = PrinterCache::default();
-        deliver(&cache, &Links::default(), settings, job(printer, 2), "Test").await
+        deliver(&cache, &Links::default(), settings, job(printer, 2), "Test")
+            .await
+            .map(drop)
     }
 
     #[tokio::test]

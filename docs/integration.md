@@ -69,6 +69,65 @@ await qz.websocket.connect({ port: { secure: [9181], insecure: [9182] } });
 Libraries that do not pass connection options through, such as `web-escpos-printer`, only find
 NanoPrint on the default ports.
 
+## Knowing whether a ticket printed
+
+`qz.print()` resolves once the job is in the system's print queue. To learn whether it left the
+queue, or why it is stuck (printer off, out of paper), listen to the printer's events. NanoPrint
+sends a site events about the printers it listens to and about its own jobs on them, never about
+other sites' or programs' jobs.
+
+```js
+await qz.printers.startListening(printer); // once, after connecting
+
+/** Prints and waits until the queue says how the job ended, or until `timeout`. */
+function printAndWait(printer, data, jobName, timeout = 8000) {
+  return new Promise((resolve, reject) => {
+    let last; // the latest event about this job
+    const finish = (outcome) => {
+      clearTimeout(timer);
+      qz.printers.setPrinterCallbacks(() => {});
+      resolve(outcome);
+    };
+    const timer = setTimeout(() => finish({ printed: false, waiting: last }), timeout);
+    qz.printers.setPrinterCallbacks((event) => {
+      if (event.eventType !== 'JOB' || event.jobName !== jobName) return;
+      last = event;
+      if (event.statusText === 'COMPLETE') finish({ printed: true });
+      if (['CANCELED', 'ABORTED'].includes(event.statusText)) {
+        finish({ printed: false, ended: event });
+      }
+    });
+    qz.print(qz.configs.create(printer, { jobName }), data).catch((error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+  });
+}
+
+const outcome = await printAndWait(printer, data, `Ticket ${saleId}`);
+if (!outcome.printed && outcome.waiting) {
+  // Still in the queue: outcome.waiting.statusText says why (SCHEDULED, OFFLINE, PAPEROUT…).
+  // It prints when the printer comes back. To print it again later instead, cancel it:
+  await qz.printers.clearQueue({ printerName: printer, jobId: outcome.waiting.jobId });
+}
+```
+
+- Give each job its own `jobName`: `qz.print()` does not return the job's id, and events carry
+  both.
+- `COMPLETE` means the printer received every byte. Whether paper came out depends on the printer:
+  many receipt printers accept data while out of paper, or report nothing at all to the system.
+- A printer that is off keeps the job in the queue. Depending on the printer and its driver, the
+  job stays `SCHEDULED` or reports `OFFLINE` or `ERROR`. Tell the user, and cancel the job if the
+  ticket will be printed again.
+- `qz.printers.getStatus()` sends the current status of each printer listened to as events (`OK`,
+  `PAPER_OUT`, `OFFLINE`…), for example to warn before printing.
+- Network printers added in NanoPrint report `COMPLETE` once they take every byte, and no printer
+  status.
+- `qz.printers.details()` also gives `jobs`, the number of jobs waiting in each printer's queue.
+- Pages that do not listen work as before; NanoPrint watches nothing for them.
+
+The events and statuses are listed in [protocol.md](protocol.md#printer-status).
+
 ## When NanoPrint is not running
 
 NanoPrint starts with the computer, but a user may have quit it. A page can start it again by
@@ -184,11 +243,14 @@ Compatibility:
 | Asking for permission       | Within 30 seconds of connecting (qz-tray.js does it immediately), or the connection closes                                                                                                      |
 | Idle connections            | Closed after 3 minutes without messages. qz-tray.js pings every 60 seconds unless `keepAlive` is 0                                                                                              |
 | Printers                    | Installed in the operating system, or added in NanoPrint as network printers, and offered to sites: by default all but virtual ones (PDF, XPS, fax) and Remote Desktop printers with Easy Print |
+| Printer events              | Up to 64 printers per `startListening` call; a connection that does not read its events loses those past 256 waiting                                                                            |
 | Network printers by address | `{host, port}` must match a network printer the user added in NanoPrint (Printers tab); others fail with `Network printers must be added in NanoPrint first`. Prefer the printer's name         |
 
 NanoPrint never stores what is printed. Its history keeps the time, site, printer, job name, size
 and result of each job for 30 days. A job succeeds once the system's print queue accepts it, or a
-network printer takes all of its bytes: NanoPrint cannot tell whether paper came out.
+network printer takes all of its bytes. A page that listens to printer events also learns when the
+job left the queue (see [Knowing whether a ticket printed](#knowing-whether-a-ticket-printed));
+whether paper came out depends on what the printer reports.
 
 A network receipt printer (Ethernet or Wi-Fi) works in two ways: installed in the operating system
 like any other printer, or added in NanoPrint by IP address and port (usually 9100). Added in

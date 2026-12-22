@@ -17,6 +17,12 @@ const MAX_UID_LEN: usize = 64;
 /// Copies per job are capped so a single request cannot waste a roll of paper.
 pub const MAX_COPIES: u32 = 10;
 
+/// Printers one `printers.startListening` call may name. A computer has a handful.
+pub const MAX_LISTENED_PRINTERS: usize = 64;
+
+/// Longest printer name accepted where a page names printers to listen to or to clear.
+const MAX_PRINTER_NAME_CHARS: usize = 256;
+
 /// A frame received from the client.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Incoming {
@@ -44,6 +50,20 @@ pub enum Call {
     DefaultPrinter,
     PrinterDetails,
     Print(PrintRequest),
+    /// `printers.startListening`: send printer and job events for these printers, or for every
+    /// printer offered to the site (`None`).
+    StartListening {
+        printers: Option<Vec<String>>,
+    },
+    /// `printers.getStatus`: send the latest status of the printers listened to, as events.
+    GetStatus,
+    /// `printers.stopListening`.
+    StopListening,
+    /// `printers.clearQueue`: cancel waiting jobs, on one printer or on all of them, or one job.
+    ClearQueue {
+        printer: Option<String>,
+        job_id: Option<u32>,
+    },
     /// A call NanoPrint does not implement; answered with an error.
     Unsupported(String),
 }
@@ -100,6 +120,10 @@ pub fn parse(text: &str) -> Result<Incoming, Error> {
         };
     };
     let params = message.get("params").unwrap_or(&Value::Null);
+    let invalid = |message| Error::InvalidCall {
+        uid: uid.clone(),
+        message,
+    };
     let call = match call {
         "getVersion" => Call::GetVersion {
             details: params.get("details").and_then(Value::as_bool) == Some(true),
@@ -113,10 +137,13 @@ pub fn parse(text: &str) -> Result<Incoming, Error> {
         },
         "printers.getDefault" => Call::DefaultPrinter,
         "printers.detail" => Call::PrinterDetails,
-        "print" => Call::Print(print_request(params).map_err(|message| Error::InvalidCall {
-            uid: uid.clone(),
-            message,
-        })?),
+        "print" => Call::Print(print_request(params).map_err(invalid)?),
+        "printers.startListening" => Call::StartListening {
+            printers: listened_printers(params).map_err(invalid)?,
+        },
+        "printers.getStatus" => Call::GetStatus,
+        "printers.stopListening" => Call::StopListening,
+        "printers.clearQueue" => clear_queue(params).map_err(invalid)?,
         other => Call::Unsupported(other.chars().take(64).collect()),
     };
     Ok(Incoming::Call { uid, call })
@@ -130,6 +157,78 @@ pub fn result(uid: &str, result: &Value) -> String {
 /// `{uid, error}`.
 pub fn error(uid: &str, message: &str) -> String {
     json!({ "uid": uid, "error": message }).to_string()
+}
+
+/// A printer or job event, sent without a request: `{type: "PRINTER", event}`. `event` is the
+/// event object as JSON text; qz-tray.js parses it and hands it to the page's printer callbacks.
+pub fn printer_event(event: &Value) -> String {
+    json!({ "type": "PRINTER", "event": event.to_string() }).to_string()
+}
+
+/// The `printerNames` of `printers.startListening`. qz-tray.js sends `[null]` for "every printer".
+fn listened_printers(params: &Value) -> Result<Option<Vec<String>>, String> {
+    // Raw spool contents (Windows only in QZ Tray, and off by default there).
+    if params.get("jobData").and_then(Value::as_bool) == Some(true) {
+        return Err("Job data is not supported by NanoPrint".into());
+    }
+    let names = match params.get("printerNames") {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::Array(names)) => names.as_slice(),
+        Some(name @ Value::String(_)) => std::slice::from_ref(name),
+        Some(_) => return Err("Invalid printer names".into()),
+    };
+    let mut printers: Vec<String> = Vec::new();
+    for name in names {
+        match name {
+            Value::Null => return Ok(None),
+            Value::String(name) => {
+                let name = printer_name(name)?;
+                if !printers.contains(&name) {
+                    if printers.len() == MAX_LISTENED_PRINTERS {
+                        return Err("Too many printers".into());
+                    }
+                    printers.push(name);
+                }
+            }
+            _ => return Err("Invalid printer name".into()),
+        }
+    }
+    Ok((!printers.is_empty()).then_some(printers))
+}
+
+/// `printers.clearQueue`: qz-tray.js sends `{printerName, jobId}`; a bare string names a printer.
+fn clear_queue(params: &Value) -> Result<Call, String> {
+    let (printer, job) = match params {
+        Value::Null => (None, None),
+        Value::String(_) => (Some(params), None),
+        Value::Object(options) => (options.get("printerName"), options.get("jobId")),
+        _ => return Err("Invalid queue options".into()),
+    };
+    let printer = match printer {
+        None | Some(Value::Null) => None,
+        Some(Value::String(name)) => Some(printer_name(name)?),
+        Some(_) => return Err("Invalid printer name".into()),
+    };
+    let job_id = match job {
+        None | Some(Value::Null) => None,
+        Some(id) => Some(
+            id.as_u64()
+                .and_then(|id| u32::try_from(id).ok())
+                .filter(|id| *id > 0)
+                .ok_or("Invalid job id")?,
+        ),
+    };
+    if job_id.is_some() && printer.is_none() {
+        return Err("A job id needs a printer name".into());
+    }
+    Ok(Call::ClearQueue { printer, job_id })
+}
+
+fn printer_name(name: &str) -> Result<String, String> {
+    if name.is_empty() || name.chars().count() > MAX_PRINTER_NAME_CHARS {
+        return Err("Invalid printer name".into());
+    }
+    Ok(name.to_owned())
 }
 
 fn print_request(params: &Value) -> Result<PrintRequest, String> {
@@ -484,6 +583,139 @@ mod tests {
         assert_eq!(request.job_name.as_deref(), Some("Ticket"));
     }
 
+    fn with_params(name: &str, params: &Value) -> Result<Incoming, Error> {
+        parse(&json!({"call": name, "params": params, "uid": "u"}).to_string())
+    }
+
+    fn listening(params: &Value) -> Result<Option<Vec<String>>, Error> {
+        match with_params("printers.startListening", params)? {
+            Incoming::Call {
+                call: Call::StartListening { printers },
+                ..
+            } => Ok(printers),
+            other => panic!("expected startListening, got {other:?}"),
+        }
+    }
+
+    fn invalid_call(message: &str) -> Error {
+        Error::InvalidCall {
+            uid: "u".into(),
+            message: message.into(),
+        }
+    }
+
+    #[test]
+    fn parses_listening_calls_as_qz_tray_js_sends_them() {
+        // What qz-tray.js 2.3.0 sends for startListening(), (null), ('POS-58') and (['A', 'B']).
+        assert_eq!(listening(&json!({"printerNames": [null]})), Ok(None));
+        assert_eq!(
+            listening(&json!({"printerNames": ["POS-58"]})),
+            Ok(Some(vec!["POS-58".into()]))
+        );
+        assert_eq!(
+            listening(&json!({"printerNames": ["A", "B", "A"]})),
+            Ok(Some(vec!["A".into(), "B".into()]))
+        );
+        assert_eq!(listening(&json!({})), Ok(None));
+        assert_eq!(listening(&json!({"printerNames": []})), Ok(None));
+        assert_eq!(
+            listening(&json!({"printerNames": ["POS-58"], "jobData": false, "flavor": "plain"})),
+            Ok(Some(vec!["POS-58".into()]))
+        );
+        assert_eq!(
+            with_params("printers.getStatus", &Value::Null).map(|incoming| match incoming {
+                Incoming::Call { call, .. } => call,
+                Incoming::Ignored | Incoming::Setup { .. } => Call::Unsupported(String::new()),
+            }),
+            Ok(Call::GetStatus)
+        );
+        assert_eq!(
+            parse(r#"{"call":"printers.stopListening","uid":"u"}"#),
+            Ok(Incoming::Call {
+                uid: "u".into(),
+                call: Call::StopListening
+            })
+        );
+    }
+
+    #[test]
+    fn refuses_invalid_listening_requests() {
+        assert_eq!(
+            listening(&json!({"printerNames": ["POS-58"], "jobData": true})),
+            Err(invalid_call("Job data is not supported by NanoPrint"))
+        );
+        for names in [json!([""]), json!([1]), json!(["x".repeat(257)]), json!(7)] {
+            assert!(
+                listening(&json!({ "printerNames": names })).is_err(),
+                "{names}"
+            );
+        }
+        let many: Vec<String> = (0..=MAX_LISTENED_PRINTERS)
+            .map(|i| format!("P{i}"))
+            .collect();
+        assert_eq!(
+            listening(&json!({ "printerNames": many })),
+            Err(invalid_call("Too many printers"))
+        );
+    }
+
+    #[test]
+    fn parses_clear_queue_options() {
+        let clear = |params: Value| match with_params("printers.clearQueue", &params) {
+            Ok(Incoming::Call { call, .. }) => Ok(call),
+            Ok(other) => panic!("expected a call, got {other:?}"),
+            Err(error) => Err(error),
+        };
+        assert_eq!(
+            clear(json!({"printerName": "POS-58"})),
+            Ok(Call::ClearQueue {
+                printer: Some("POS-58".into()),
+                job_id: None
+            })
+        );
+        assert_eq!(
+            clear(json!({"printerName": "POS-58", "jobId": 7})),
+            Ok(Call::ClearQueue {
+                printer: Some("POS-58".into()),
+                job_id: Some(7)
+            })
+        );
+        assert_eq!(
+            clear(json!("POS-58")),
+            Ok(Call::ClearQueue {
+                printer: Some("POS-58".into()),
+                job_id: None
+            })
+        );
+        assert_eq!(
+            clear(Value::Null),
+            Ok(Call::ClearQueue {
+                printer: None,
+                job_id: None
+            })
+        );
+        assert_eq!(
+            clear(json!({"jobId": 7})),
+            Err(invalid_call("A job id needs a printer name"))
+        );
+        for job in [json!(0), json!(-1), json!("7"), json!(1.5), json!(u64::MAX)] {
+            assert_eq!(
+                clear(json!({"printerName": "POS-58", "jobId": job})),
+                Err(invalid_call("Invalid job id")),
+                "{job}"
+            );
+        }
+    }
+
+    #[test]
+    fn wraps_printer_events_as_qz_tray_js_reads_them() {
+        let event = json!({"printerName": "POS-58", "eventType": "JOB", "statusText": "COMPLETE"});
+        let frame: Value = serde_json::from_str(&printer_event(&event)).unwrap();
+        assert_eq!(frame["type"], "PRINTER");
+        let inner: Value = serde_json::from_str(frame["event"].as_str().unwrap()).unwrap();
+        assert_eq!(inner, event);
+    }
+
     /// RUSTSEC-2026-0650: before `serde_json` 1.0.157, objects keyed
     /// `$serde_json::private::RawValue` nested past its depth limit and overflowed the stack. Tauri
     /// turns on `raw_value`, and the server parses before it asks for permission, so any page could
@@ -562,6 +794,35 @@ mod properties {
             if let Ok(Incoming::Call { call: Call::Print(request), .. }) = parse(&message.to_string()) {
                 prop_assert!((1..=MAX_COPIES).contains(&request.copies));
                 prop_assert!(!request.data.is_empty());
+            }
+        }
+
+        #[test]
+        fn never_panics_on_listening_and_queue_calls(
+            names in proptest::collection::vec(proptest::option::of(".{0,300}"), 0..80),
+            job_data in proptest::option::of(any::<bool>()),
+            printer in proptest::option::of(".{0,300}"),
+            job_id in proptest::option::of(any::<i64>()),
+        ) {
+            let listen = json!({
+                "call": "printers.startListening",
+                "uid": "u",
+                "params": { "printerNames": names, "jobData": job_data },
+            });
+            if let Ok(Incoming::Call { call: Call::StartListening { printers: Some(printers) }, .. }) =
+                parse(&listen.to_string())
+            {
+                prop_assert!(!printers.is_empty() && printers.len() <= MAX_LISTENED_PRINTERS);
+            }
+            let clear = json!({
+                "call": "printers.clearQueue",
+                "uid": "u",
+                "params": { "printerName": printer, "jobId": job_id },
+            });
+            if let Ok(Incoming::Call { call: Call::ClearQueue { printer, job_id }, .. }) =
+                parse(&clear.to_string())
+            {
+                prop_assert!(job_id.is_none() || printer.is_some());
             }
         }
 

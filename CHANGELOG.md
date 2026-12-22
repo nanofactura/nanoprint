@@ -7,6 +7,16 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Pages can tell whether a ticket printed. After `qz.printers.startListening()`, NanoPrint sends
+  qz-tray.js printer events: the status of the printers the page listens to (offline, out of
+  paper…) and of the site's own jobs, until each one prints or is canceled.
+  `printers.getStatus`, `printers.stopListening` and `printers.clearQueue` (for the site's own
+  jobs only) work too, and `printers.detail` gives the number of jobs waiting in each queue.
+  Nothing is watched for pages that do not listen. See
+  [Knowing whether a ticket printed](docs/integration.md#knowing-whether-a-ticket-printed).
+
 ### Security
 
 - serde_json 1.0.157 (RUSTSEC-2026-0650). Any web page could crash NanoPrint, before it asked for

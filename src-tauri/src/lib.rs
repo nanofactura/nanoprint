@@ -5,6 +5,7 @@ mod i18n;
 mod identity;
 mod keys;
 mod logs;
+mod monitor;
 mod onboarding;
 mod permissions;
 mod printer_panel;

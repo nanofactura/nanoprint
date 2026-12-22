@@ -63,14 +63,18 @@ Replies are `{ "uid": "…", "result": … }` or `{ "uid": "…", "error": "mess
 
 ## Calls
 
-| Call                  | Params                     | Result                                                                                                                                 |
-| --------------------- | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `getVersion`          | `{details?}`               | Protocol level, or NanoPrint's details                                                                                                 |
-| `printers.find`       | `{}`                       | Array of printer names                                                                                                                 |
-| `printers.find`       | `{query}`                  | Name of the first printer matching case-insensitively (exact match first, then partial); error `Specified printer could not be found.` |
-| `printers.getDefault` | none                       | Default printer name or `null`                                                                                                         |
-| `printers.detail`     | none                       | Array of `{name, driver, connection, default}`                                                                                         |
-| `print`               | `{printer, options, data}` | `null` once the job is in the printer queue                                                                                            |
+| Call                      | Params                     | Result                                                                                                                                 |
+| ------------------------- | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `getVersion`              | `{details?}`               | Protocol level, or NanoPrint's details                                                                                                 |
+| `printers.find`           | `{}`                       | Array of printer names                                                                                                                 |
+| `printers.find`           | `{query}`                  | Name of the first printer matching case-insensitively (exact match first, then partial); error `Specified printer could not be found.` |
+| `printers.getDefault`     | none                       | Default printer name or `null`                                                                                                         |
+| `printers.detail`         | none                       | Array of `{name, driver, connection, default, jobs}`                                                                                   |
+| `print`                   | `{printer, options, data}` | `null` once the job is in the printer queue                                                                                            |
+| `printers.startListening` | `{printerNames, jobData?}` | `null`; printer and job events follow (see [Printer status](#printer-status))                                                          |
+| `printers.getStatus`      | none                       | `null`; the latest statuses follow as events                                                                                           |
+| `printers.stopListening`  | none                       | `null`; no more events                                                                                                                 |
+| `printers.clearQueue`     | `{printerName?, jobId?}`   | `null` once the site's unfinished jobs are canceled                                                                                    |
 
 Every other call (files, serial, USB, HID, sockets, networking, `websocket.stop`…) returns an error
 naming the call. NanoPrint does not implement them.
@@ -83,6 +87,10 @@ Remote Desktop through Easy Print, which drops raw data by design (Microsoft KB 
 changes this per printer in the Printers tab. A printer not offered is left out of every list above, as if it were not installed,
 and a `print` to it fails with `Specified printer could not be found.` On many Windows computers
 the default printer is `Microsoft Print to PDF`: `printers.getDefault` then returns `null`.
+
+`jobs` in `printers.detail` is the number of jobs in the printer's queue, sent by any program. It
+is `null` for network printers added in NanoPrint, and when the system does not answer within two
+seconds.
 
 ### `print`
 
@@ -102,3 +110,69 @@ the default printer is `Microsoft Print to PDF`: `printers.getDefault` then retu
   - `base64`, `hex`: bytes.
   - Other flavors (`file`, `xml`) and types (`pixel`, `html`, `pdf`, raw `image`) are refused.
 - Each site may send 30 jobs per minute.
+
+### Printer status
+
+A page that listens hears about the printers it names and about its own jobs on them, so it can
+tell whether a ticket left the queue or got stuck, and why when the system knows.
+
+- `printers.startListening`: `printerNames` is an array of printer names, compared exactly. `[null]`
+  (what `qz.printers.startListening()` sends), `[]` or no names mean every printer offered to the
+  site. A name that is not offered fails with `Specified printer could not be found.` Up to 64
+  names. Listening again adds printers to those already listened to. `jobData: true` (the raw
+  contents of spooled jobs) fails with `Job data is not supported by NanoPrint`; `maxJobData` and
+  `flavor` are ignored.
+- Events are frames without a `uid`: `{"type": "PRINTER", "event": "<event>"}`, where `event` is
+  the event object as JSON text. qz-tray.js parses it and calls the page's
+  `qz.printers.setPrinterCallbacks` with the object.
+- `printers.getStatus` sends, as events, the latest status of each printer listened to and of the
+  site's jobs on them.
+- `printers.stopListening` stops the events. Closing the connection does too.
+- `printers.clearQueue` cancels the site's own jobs that have not finished: job `jobId` of
+  `printerName`, every such job on `printerName`, or every such job. A string instead of the object
+  names a printer. `jobId` needs `printerName`; a job the site cannot cancel fails with
+  `Specified job could not be found.` Jobs of other sites and programs are never touched.
+
+Event objects:
+
+| Field         | Value                                                                                                                                                     |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `printerName` | The printer                                                                                                                                               |
+| `eventType`   | `PRINTER` or `JOB`                                                                                                                                        |
+| `statusText`  | One status, from the tables below                                                                                                                         |
+| `severity`    | `INFO`, `WARN`, `ERROR` or `FATAL`                                                                                                                        |
+| `statusCode`  | What the system reported: a status bit (number) on Windows, a CUPS keyword elsewhere; `left-queue`, `canceled` or `sent` when NanoPrint infers the status |
+| `message`     | Printer, job id and status, such as `POS-58, job 12: COMPLETE`                                                                                            |
+| `jobId`       | `JOB` only: the job's id in the system's queue. Absent for network printers added in NanoPrint                                                            |
+| `jobName`     | `JOB` only: the `jobName` of the `print` call (`NanoPrint` when it had none)                                                                              |
+
+`PRINTER` events come when a printer's status changes, with every status it now has: `OFFLINE`
+and `PAPER_OUT` together, then `OK` once it recovers. Listening does not send the current status;
+`printers.getStatus` does.
+
+| Severity | Printer statuses                                                                                                                               |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `INFO`   | `OK`, `MANUAL_FEED`, `IO_ACTIVE`, `BUSY`, `PRINTING`, `WAITING`, `PROCESSING`, `INITIALIZING`, `WARMING_UP`, `POWER_SAVE`                      |
+| `WARN`   | `PAUSED`, `PAPER_OUT`, `PAPER_PROBLEM`, `PENDING_DELETION`, `OUTPUT_BIN_FULL`, `TONER_LOW`, `USER_INTERVENTION`, `DOOR_OPEN`, `SERVER_UNKNOWN` |
+| `FATAL`  | `ERROR`, `PAPER_JAM`, `OFFLINE`, `NOT_AVAILABLE`, `NO_TONER`, `PAGE_PUNT`, `OUT_OF_MEMORY`                                                     |
+
+`JOB` events follow the jobs a site sends to a printer while it listens to that printer, from any
+of the site's connections, until they finish. Each event carries one status the job did not have
+before.
+
+| Severity | Job statuses                                                                                           |
+| -------- | ------------------------------------------------------------------------------------------------------ |
+| `INFO`   | `SCHEDULED`, `SPOOLING`, `PRINTING`, `PAUSED`, `RETAINED`, `RENDERING_LOCALLY`, `DELETING`, `COMPLETE` |
+| `WARN`   | `PAPEROUT`, `USER_INTERVENTION`, `RESTART`, `CANCELED`                                                 |
+| `ERROR`  | `ERROR`, `OFFLINE`, `ABORTED`                                                                          |
+
+A job finishes with `COMPLETE` (the printer took it), or with `CANCELED` or `ABORTED` (it will not
+print), and no event follows. Systems remove a job from the queue once the printer has taken it, so
+a job that leaves the queue is `COMPLETE`, unless it was being deleted or canceled (`CANCELED`).
+`COMPLETE` means the printer received every byte, not that paper came out: a printer that accepts
+data while out of paper says nothing. A job waiting for a printer that is off stays `SCHEDULED`, or reports `OFFLINE` or `ERROR`
+when the system notices, and prints when the printer comes back unless it is canceled. Network
+printers added in NanoPrint send `COMPLETE` once they take every byte, and no `PRINTER` events.
+
+Windows reports changes as they happen. CUPS (macOS and Linux) is read every second while the site
+has jobs to follow, and every ten seconds otherwise. Nothing is watched while no page listens.
