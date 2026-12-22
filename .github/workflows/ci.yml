@@ -78,7 +78,11 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libnss3-tools dbus-daemon
       # rustup comes with the runners: no third-party action needed (see rust-toolchain.toml).
       - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
+      # Pull requests read the cache of main. A copy saved by one is of no use to any other, and
+      # at about 1 GB per system it soon pushes main's out of the repository's 10 GB.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
