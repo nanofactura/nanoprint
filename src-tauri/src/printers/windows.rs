@@ -2,7 +2,12 @@
 //! documents why it is sound.
 #![allow(unsafe_code)]
 
-use std::{io, ptr, slice, sync::Arc, time::Duration};
+use std::{
+    collections::VecDeque,
+    io, ptr, slice,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use windows_sys::Win32::{
     Foundation::{
@@ -12,10 +17,13 @@ use windows_sys::Win32::{
     Graphics::Printing::{
         AbortPrinter, ClosePrinter, DOC_INFO_1W, EndDocPrinter, EndPagePrinter, EnumPrintersW,
         FindClosePrinterChangeNotification, FindFirstPrinterChangeNotification,
-        FindNextPrinterChangeNotification, GetDefaultPrinterW, GetJobW, GetPrinterW,
-        JOB_CONTROL_DELETE, JOB_INFO_1W, OpenPrinterW, PRINTER_CHANGE_JOB,
-        PRINTER_CHANGE_SET_PRINTER, PRINTER_ENUM_CONNECTIONS, PRINTER_ENUM_LOCAL, PRINTER_HANDLE,
-        PRINTER_INFO_2W, SetJobW, StartDocPrinterW, StartPagePrinter, WritePrinter,
+        FindNextPrinterChangeNotification, FreePrinterNotifyInfo, GetDefaultPrinterW, GetJobW,
+        GetPrinterW, JOB_CONTROL_DELETE, JOB_INFO_1W, JOB_STATUS_DELETED, OpenPrinterW,
+        PRINTER_CHANGE_JOB, PRINTER_CHANGE_SET_PRINTER, PRINTER_ENUM_CONNECTIONS,
+        PRINTER_ENUM_LOCAL, PRINTER_HANDLE, PRINTER_INFO_2W, PRINTER_NOTIFY_INFO,
+        PRINTER_NOTIFY_INFO_DATA, PRINTER_NOTIFY_INFO_DISCARDED, PRINTER_NOTIFY_OPTIONS,
+        PRINTER_NOTIFY_OPTIONS_REFRESH, PRINTER_NOTIFY_OPTIONS_TYPE, SetJobW, StartDocPrinterW,
+        StartPagePrinter, WritePrinter,
     },
     System::Threading::{CreateEventW, SetEvent, WaitForMultipleObjects},
 };
@@ -30,6 +38,14 @@ use crate::server::Printer;
 /// jobs are being followed, rarely otherwise. Change notifications do the real work.
 pub const POLL_WITH_JOBS: Duration = Duration::from_secs(2);
 pub const POLL_IDLE: Duration = Duration::from_secs(30);
+/// How long to wait for the last status of a job that left the queue. It arrives within
+/// milliseconds.
+const LAST_REPORT_TIMEOUT: Duration = Duration::from_millis(500);
+/// `JOB_NOTIFY_TYPE` and `JOB_NOTIFY_FIELD_STATUS`, in the size the notification structures use.
+const NOTIFY_JOB: u16 = 1;
+const NOTIFY_JOB_STATUS: u16 = 10;
+/// Jobs whose latest status is remembered. More than can finish between two reads.
+const MAX_REPORTED_JOBS: usize = 1024;
 
 /// Local printers and connections to shared printers.
 pub fn list() -> Result<Vec<Printer>, Error> {
@@ -132,25 +148,6 @@ pub fn print_raw(printer: &str, job_name: &str, data: &[u8]) -> Result<Option<u3
     Ok(Some(job))
 }
 
-/// The printer's status, and that of each job of `jobs` still in its queue.
-pub fn snapshot(printer: &str, jobs: &[u32]) -> Result<Snapshot, Error> {
-    let printer = OpenPrinter::open(printer)?;
-    let info = printer.info()?;
-    let mut snapshot = Snapshot {
-        printer: status::windows::printer(info.status, info.attributes),
-        jobs: Vec::new(),
-    };
-    for &id in jobs {
-        if let Some(job_status) = printer.job_status(id)? {
-            snapshot.jobs.push(Job {
-                id,
-                statuses: status::windows::job(job_status),
-            });
-        }
-    }
-    Ok(snapshot)
-}
-
 /// Jobs in the printer's queue, from every program.
 pub fn waiting_jobs(printer: &str) -> Result<usize, Error> {
     Ok(OpenPrinter::open(printer)?.info()?.jobs as usize)
@@ -171,13 +168,16 @@ pub fn cancel(printer: &str, job: u32) -> Result<(), Error> {
     Ok(())
 }
 
-/// Waits for changes to a printer and its queue, reported by the spooler.
+/// Reads a printer and its queue as they change, which the spooler reports.
 pub struct Watch {
-    /// `None` once the spooler stopped reporting changes; the watch then polls.
-    changes: Option<ChangeNotification>,
+    printer: String,
+    /// `None` while the spooler does not report changes; the watch then polls.
+    changes: Option<Changes>,
     wake: Arc<Event>,
-    /// The handle `changes` belongs to. Fields drop in order, so it closes last.
-    _printer: OpenPrinter,
+    /// The latest status bits reported of each job, the most recent last. A job leaves the queue
+    /// right after its final status, too soon to read it there: whether it printed or was deleted
+    /// shows only here. Jobs of every program are listed; callers ask for the ones they follow.
+    reported: VecDeque<(u32, u32)>,
 }
 
 /// Ends a [`Watch::wait`] early, from any thread.
@@ -186,24 +186,11 @@ pub struct Waker(Arc<Event>);
 
 impl Watch {
     pub fn open(printer: &str) -> Result<Self, Error> {
-        let printer = OpenPrinter::open(printer)?;
-        // SAFETY: `printer` is open; no notification options are passed.
-        let changes = unsafe {
-            FindFirstPrinterChangeNotification(
-                printer.0,
-                PRINTER_CHANGE_JOB | PRINTER_CHANGE_SET_PRINTER,
-                0,
-                ptr::null(),
-            )
-        };
-        if changes == INVALID_HANDLE_VALUE {
-            return Err(os_error("FindFirstPrinterChangeNotification"));
-        }
-        let changes = ChangeNotification(changes);
         Ok(Self {
-            changes: Some(changes),
+            printer: printer.to_owned(),
+            changes: Some(Changes::subscribe(printer)?),
             wake: Arc::new(Event::new()?),
-            _printer: printer,
+            reported: VecDeque::new(),
         })
     }
 
@@ -213,38 +200,96 @@ impl Watch {
 
     /// Returns when the printer or its queue changed, the [`Waker`] was used, or `timeout` passed.
     pub fn wait(&mut self, timeout: Duration) {
-        // Below INFINITE (u32::MAX), which would never time out.
-        let millis = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX - 1);
-        let Some(changes) = &self.changes else {
-            // SAFETY: the event handle is open for as long as `self.wake` lives.
-            unsafe { WaitForMultipleObjects(1, &raw const self.wake.0, 0, millis) };
-            return;
-        };
-        let handles = [changes.0, self.wake.0];
-        // SAFETY: both handles are open and `handles` holds exactly the 2 the call reads.
-        let signaled = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, millis) };
-        if signaled != WAIT_OBJECT_0 {
+        if let Some(changes) = &self.changes {
+            if wait_for(&[changes.notification.0, self.wake.0], timeout) == Some(0) {
+                self.collect();
+            }
             return;
         }
-        let mut cause = 0;
-        // Re-arms the notification; what changed is read afresh by the caller.
-        // SAFETY: `changes` is an open notification handle; the optional pointers are null.
-        let ok = unsafe {
-            FindNextPrinterChangeNotification(
-                changes.0,
-                &raw mut cause,
-                ptr::null(),
-                ptr::null_mut(),
-            )
-        };
-        if ok == 0 {
-            log::info!(
-                "the spooler stopped reporting printer changes: {}",
-                io::Error::last_os_error()
-            );
-            self.changes = None;
+        if wait_for(&[self.wake.0], timeout).is_none() {
+            // The spooler may be back after a restart. Job ids may start over.
+            self.changes = Changes::subscribe(&self.printer).ok();
+            self.reported.clear();
         }
     }
+
+    /// The printer's state, and that of each job of `jobs` that is in the queue or whose end the
+    /// spooler reported.
+    pub fn snapshot(&mut self, jobs: &[u32]) -> Result<Snapshot, Error> {
+        let printer = OpenPrinter::open(&self.printer)?;
+        let info = printer.info()?;
+        let mut snapshot = Snapshot {
+            printer: status::windows::printer(info.status, info.attributes),
+            jobs: Vec::new(),
+        };
+        for &id in jobs {
+            let statuses = match printer.job_status(id)? {
+                Some(job_status) => Some(status::windows::job(job_status)),
+                None => self.last_report(id).and_then(status::windows::ended_job),
+            };
+            if let Some(statuses) = statuses {
+                snapshot.jobs.push(Job { id, statuses });
+            }
+        }
+        Ok(snapshot)
+    }
+
+    /// The last status reported of job `id`, which left the queue. The report can arrive a moment
+    /// after the job is gone.
+    fn last_report(&mut self, id: u32) -> Option<u32> {
+        let deadline = Instant::now() + LAST_REPORT_TIMEOUT;
+        loop {
+            let last = self.reported.iter().find(|(job, _)| *job == id);
+            let last = last.map(|&(_, job_status)| job_status);
+            if last.is_some_and(|job_status| job_status & JOB_STATUS_DELETED != 0) {
+                return last;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            let Some(changes) = &self.changes else {
+                return last;
+            };
+            if wait_for(&[changes.notification.0], left).is_none() {
+                return last;
+            }
+            self.collect();
+            // It may have announced something else, read before this: read everything again.
+            self.waker().wake();
+        }
+    }
+
+    /// Takes the job statuses reported since the last call.
+    fn collect(&mut self) {
+        let Some(changes) = &self.changes else {
+            return;
+        };
+        match changes.take() {
+            Ok(statuses) => {
+                for (id, job_status) in statuses {
+                    self.reported.retain(|(job, _)| *job != id);
+                    self.reported.push_back((id, job_status));
+                }
+                let excess = self.reported.len().saturating_sub(MAX_REPORTED_JOBS);
+                self.reported.drain(..excess);
+            }
+            Err(error) => {
+                log::info!("the spooler stopped reporting printer changes: {error}");
+                self.changes = None;
+            }
+        }
+    }
+}
+
+/// Waits until one of `handles` (one or two, all open) is signaled, and returns its index, or
+/// `None` after `timeout`.
+fn wait_for(handles: &[HANDLE], timeout: Duration) -> Option<usize> {
+    // Below INFINITE (u32::MAX), which would never time out.
+    let millis = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX - 1);
+    let count = u32::try_from(handles.len()).unwrap_or(0);
+    // SAFETY: `handles` holds exactly `count` handles, open for as long as the caller borrows
+    // their owners.
+    let signaled = unsafe { WaitForMultipleObjects(count, handles.as_ptr(), 0, millis) };
+    let index = signaled.checked_sub(WAIT_OBJECT_0)? as usize;
+    (index < handles.len()).then_some(index)
 }
 
 impl Waker {
@@ -385,6 +430,137 @@ fn read_sized(
 fn is_error(error: &Error, code: u32) -> bool {
     matches!(error, Error::Os { source, .. }
         if source.raw_os_error().and_then(|raw| u32::try_from(raw).ok()) == Some(code))
+}
+
+/// A subscription to the changes of a printer and of its jobs' statuses.
+struct Changes {
+    notification: ChangeNotification,
+    /// The handle `notification` belongs to. Fields drop in order, so it closes last.
+    _printer: OpenPrinter,
+}
+
+impl Changes {
+    fn subscribe(printer: &str) -> Result<Self, Error> {
+        let printer = OpenPrinter::open(printer)?;
+        let notification = with_job_status_options(0, |options| {
+            // SAFETY: `printer` is open and `options` is valid for the call.
+            unsafe {
+                FindFirstPrinterChangeNotification(
+                    printer.0,
+                    PRINTER_CHANGE_JOB | PRINTER_CHANGE_SET_PRINTER,
+                    0,
+                    options.cast(),
+                )
+            }
+        });
+        if notification == INVALID_HANDLE_VALUE {
+            return Err(os_error("FindFirstPrinterChangeNotification"));
+        }
+        Ok(Self {
+            notification: ChangeNotification(notification),
+            _printer: printer,
+        })
+    }
+
+    /// Re-arms the notification and returns the job statuses it carried, oldest first, as job ids
+    /// and `JOB_INFO_1.Status` bits.
+    fn take(&self) -> Result<Vec<(u32, u32)>, Error> {
+        let info = self.next(false)?;
+        let mut statuses = info.job_statuses();
+        if info.discarded() {
+            // The spooler dropped changes, and reports no more until asked for the current state.
+            statuses.extend(self.next(true)?.job_statuses());
+        }
+        Ok(statuses)
+    }
+
+    /// The next notification or, with `refresh`, the current status of every job in the queue.
+    fn next(&self, refresh: bool) -> Result<NotifyInfo, Error> {
+        let mut cause = 0;
+        let mut info = ptr::null_mut();
+        let mut call = |options: *const PRINTER_NOTIFY_OPTIONS| {
+            // SAFETY: the notification handle is open and the out pointers are valid; `options` is
+            // null or valid for the call.
+            unsafe {
+                FindNextPrinterChangeNotification(
+                    self.notification.0,
+                    &raw mut cause,
+                    options.cast(),
+                    &raw mut info,
+                )
+            }
+        };
+        let ok = if refresh {
+            with_job_status_options(PRINTER_NOTIFY_OPTIONS_REFRESH, call)
+        } else {
+            call(ptr::null())
+        };
+        if ok == 0 {
+            return Err(os_error("FindNextPrinterChangeNotification"));
+        }
+        Ok(NotifyInfo(info.cast()))
+    }
+}
+
+/// Calls `call` with options that ask for the status of every job; they are valid only during it.
+fn with_job_status_options<T>(
+    flags: u32,
+    call: impl FnOnce(*const PRINTER_NOTIFY_OPTIONS) -> T,
+) -> T {
+    let mut fields = [NOTIFY_JOB_STATUS];
+    let mut types = PRINTER_NOTIFY_OPTIONS_TYPE {
+        Type: NOTIFY_JOB,
+        Count: 1,
+        pFields: fields.as_mut_ptr(),
+        ..Default::default()
+    };
+    let options = PRINTER_NOTIFY_OPTIONS {
+        Version: 2,
+        Flags: flags,
+        Count: 1,
+        pTypes: &raw mut types,
+    };
+    call(&raw const options)
+}
+
+/// What a notification carried. Null when it only says that something changed.
+struct NotifyInfo(*mut PRINTER_NOTIFY_INFO);
+
+impl NotifyInfo {
+    fn discarded(&self) -> bool {
+        // SAFETY: null, or the spooler's initialized structure, freed only on drop.
+        unsafe { self.0.as_ref() }
+            .is_some_and(|info| info.Flags & PRINTER_NOTIFY_INFO_DISCARDED != 0)
+    }
+
+    fn job_statuses(&self) -> Vec<(u32, u32)> {
+        if self.0.is_null() {
+            return Vec::new();
+        }
+        // SAFETY: not null, so the spooler's structure, followed by `Count` initialized entries
+        // that live until it is freed on drop.
+        let entries = unsafe {
+            slice::from_raw_parts(
+                (&raw const (*self.0).aData).cast::<PRINTER_NOTIFY_INFO_DATA>(),
+                (*self.0).Count as usize,
+            )
+        };
+        entries
+            .iter()
+            .filter(|entry| entry.Type == NOTIFY_JOB && entry.Field == NOTIFY_JOB_STATUS)
+            // SAFETY: the status field carries a number, in the union's `adwData`.
+            .map(|entry| (entry.Id, unsafe { entry.NotifyData.adwData[0] }))
+            .collect()
+    }
+}
+
+impl Drop for NotifyInfo {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: it came from FindNextPrinterChangeNotification and is freed exactly once.
+            unsafe { FreePrinterNotifyInfo(self.0) };
+        }
+    }
 }
 
 /// A spooler change notification, closed when dropped.

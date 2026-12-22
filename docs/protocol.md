@@ -163,16 +163,21 @@ before.
 | Severity | Job statuses                                                                                           |
 | -------- | ------------------------------------------------------------------------------------------------------ |
 | `INFO`   | `SCHEDULED`, `SPOOLING`, `PRINTING`, `PAUSED`, `RETAINED`, `RENDERING_LOCALLY`, `DELETING`, `COMPLETE` |
-| `WARN`   | `PAPEROUT`, `USER_INTERVENTION`, `RESTART`, `CANCELED`                                                 |
+| `WARN`   | `PAPEROUT`, `USER_INTERVENTION`, `RESTART`, `CANCELED`, `UNKNOWN`                                      |
 | `ERROR`  | `ERROR`, `OFFLINE`, `ABORTED`                                                                          |
 
-A job finishes with `COMPLETE` (the printer took it), or with `CANCELED` or `ABORTED` (it will not
-print), and no event follows. Systems remove a job from the queue once the printer has taken it, so
-a job that leaves the queue is `COMPLETE`, unless it was being deleted or canceled (`CANCELED`).
-`COMPLETE` means the printer received every byte, not that paper came out: a printer that accepts
-data while out of paper says nothing. A job waiting for a printer that is off stays `SCHEDULED`, or reports `OFFLINE` or `ERROR`
-when the system notices, and prints when the printer comes back unless it is canceled. Network
-printers added in NanoPrint send `COMPLETE` once they take every byte, and no `PRINTER` events.
+A job finishes with one of these, and no event follows:
+
+- `COMPLETE`: the printer took it. It received every byte, which does not mean that paper came out:
+  a printer that accepts data while out of paper says nothing.
+- `CANCELED` or `ABORTED`: it will not print. `CANCELED` also when the user or another program
+  deleted it from the queue.
+- `UNKNOWN`: it left the queue and the system did not say how, for example because the spooler
+  restarted. It may have printed or not.
+
+A job waiting for a printer that is off stays `SCHEDULED`, or reports `OFFLINE` or `ERROR` when the
+system notices, and prints when the printer comes back unless it is canceled. Network printers added
+in NanoPrint send `COMPLETE` once they take every byte, and no `PRINTER` events.
 
 Windows reports changes as they happen. CUPS (macOS and Linux) is read every second while the site
 has jobs to follow, and every ten seconds otherwise. Nothing is watched while no page listens.

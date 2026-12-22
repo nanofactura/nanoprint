@@ -42,7 +42,8 @@ pub struct Status {
 pub struct Snapshot {
     /// The printer's statuses; `OK` alone when it reports nothing wrong.
     pub printer: Vec<Status>,
-    /// Jobs in the queue. On CUPS, also finished jobs that were asked for by id.
+    /// Jobs in the queue, and jobs asked for by id that left it, when the system says how they
+    /// ended.
     pub jobs: Vec<Job>,
 }
 
@@ -53,8 +54,8 @@ pub struct Job {
     pub statuses: Vec<Status>,
 }
 
-/// How a job ends: it printed, or it will not print.
-pub const FINISHED: [&str; 3] = ["COMPLETE", "CANCELED", "ABORTED"];
+/// How a job ends: it printed, it will not print, or the system did not say.
+pub const FINISHED: [&str; 4] = ["COMPLETE", "CANCELED", "ABORTED", "UNKNOWN"];
 
 pub fn is_finished(text: &str) -> bool {
     FINISHED.contains(&text)
@@ -65,14 +66,14 @@ pub fn scheduled(code: Code) -> Status {
     job_status("SCHEDULED", code)
 }
 
-/// A watched job that left the queue without saying how it ended. Spoolers remove a job once the
-/// printer has taken it, so it printed, unless it was being deleted or NanoPrint canceled it
-/// (`canceled`). A status that already said it printed is never followed by this.
+/// A watched job that left the queue without the system saying how it ended, for example because
+/// the spooler restarted. Unless it was being deleted or NanoPrint canceled it (`canceled`), it may
+/// have printed or not: never tell a page that it did.
 pub fn left_queue(last: &[Status], canceled: bool) -> Status {
     if canceled || last.iter().any(|status| status.text == "DELETING") {
         job_status("CANCELED", Code::Keyword("canceled".into()))
     } else {
-        job_status("COMPLETE", Code::Keyword("left-queue".into()))
+        job_status("UNKNOWN", Code::Keyword("left-queue".into()))
     }
 }
 
@@ -84,7 +85,7 @@ pub fn sent_to_network_printer() -> Status {
 pub fn job_status(text: &'static str, code: Code) -> Status {
     let severity = match text {
         "ABORTED" | "ERROR" | "OFFLINE" => Severity::Error,
-        "CANCELED" | "PAPEROUT" | "RESTART" | "USER_INTERVENTION" => Severity::Warn,
+        "CANCELED" | "PAPEROUT" | "RESTART" | "UNKNOWN" | "USER_INTERVENTION" => Severity::Warn,
         _ => Severity::Info,
     };
     Status {
@@ -120,7 +121,7 @@ fn push_once(statuses: &mut Vec<Status>, status: Status) {
 /// on every platform.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub mod windows {
-    use super::{Code, Status, job_status, printer_status, push_once, scheduled};
+    use super::{Code, Status, is_finished, job_status, printer_status, push_once, scheduled};
 
     /// `PRINTER_ATTRIBUTE_WORK_OFFLINE`: the user chose "Use printer offline".
     pub const ATTRIBUTE_WORK_OFFLINE: u32 = 0x400;
@@ -187,6 +188,20 @@ pub mod windows {
             statuses.push(scheduled(Code::Bit(0)));
         }
         statuses
+    }
+
+    /// A job that left the queue, from the last status the spooler reported of it: it printed if
+    /// that says so, and was deleted before it could if it only says so. `None` when it says
+    /// neither.
+    pub fn ended_job(last: u32) -> Option<Vec<Status>> {
+        let mut statuses = job(last);
+        if statuses.iter().any(|status| is_finished(status.text)) {
+            return Some(statuses);
+        }
+        let deleted = statuses.iter().find(|status| status.text == "DELETING")?;
+        let canceled = job_status("CANCELED", deleted.code.clone());
+        statuses.push(canceled);
+        Some(statuses)
     }
 
     pub fn printer(status: u32, attributes: u32) -> Vec<Status> {
@@ -394,9 +409,26 @@ mod tests {
     }
 
     #[test]
-    fn tells_printed_jobs_from_canceled_ones_when_they_leave_the_queue() {
-        assert_eq!(left_queue(&windows::job(0x10), false).text, "COMPLETE");
-        assert_eq!(left_queue(&[], false).text, "COMPLETE");
+    fn reads_how_windows_jobs_ended_from_their_last_status() {
+        let ended = |last| windows::ended_job(last).map(|statuses| texts(&statuses));
+        // As the spooler reports them on a real receipt printer: printed, then removed...
+        assert_eq!(ended(0x184), Some(vec!["DELETING", "COMPLETE"]));
+        // ...and deleted from the queue while paused, waiting, and printing.
+        assert_eq!(ended(0x105), Some(vec!["PAUSED", "DELETING", "CANCELED"]));
+        assert_eq!(ended(0x104), Some(vec!["DELETING", "CANCELED"]));
+        assert_eq!(ended(0x114), Some(vec!["DELETING", "PRINTING", "CANCELED"]));
+        assert_eq!(ended(0x10), None);
+        assert_eq!(ended(0), None);
+    }
+
+    #[test]
+    fn does_not_guess_that_a_job_that_left_the_queue_printed() {
+        assert_eq!(left_queue(&windows::job(0x10), false).text, "UNKNOWN");
+        let unknown = left_queue(&[], false);
+        assert_eq!(
+            (unknown.text, unknown.severity),
+            ("UNKNOWN", Severity::Warn)
+        );
         assert_eq!(left_queue(&windows::job(0x10), true).text, "CANCELED");
         let deleting = left_queue(&windows::job(0x4 | 0x10), false);
         assert_eq!(

@@ -362,7 +362,7 @@ impl State {
 /// Watches `printer` until no page listens to it. `ready` says whether watching started.
 fn watch(state: &Mutex<State>, printer: &str, ready: oneshot::Sender<Result<(), String>>) {
     let opened = printers::Watch::open(printer)
-        .and_then(|watch| Ok((watch, printers::snapshot(printer, &[])?)));
+        .and_then(|mut watch| watch.snapshot(&[]).map(|snapshot| (watch, snapshot)));
     let (mut watch, snapshot) = match opened {
         Ok(opened) => opened,
         Err(error) => {
@@ -410,7 +410,7 @@ fn watch(state: &Mutex<State>, printer: &str, ready: oneshot::Sender<Result<(), 
             state.followed_ids(printer)
         };
         // Read without holding the lock: the system can take a while to answer.
-        let snapshot = printers::snapshot(printer, &ids);
+        let snapshot = watch.snapshot(&ids);
         let mut state = lock(state);
         if !state.is_watcher(printer, id) {
             break;
@@ -624,17 +624,20 @@ mod tests {
         assert_eq!(tracker.update(snapshot(0, &[(7, 0)]), &[(7, false)]), []);
         let changes = tracker.update(snapshot(0, &[(7, PRINTING)]), &[(7, false)]);
         assert_eq!(job_texts(&changes), [(7, vec!["PRINTING"], false)]);
-        let changes = tracker.update(snapshot(0, &[]), &[(7, false)]);
-        assert_eq!(job_texts(&changes), [(7, vec!["COMPLETE"], true)]);
+        let changes = tracker.update(snapshot(0, &[(7, DELETING | PRINTED)]), &[(7, false)]);
+        assert_eq!(
+            job_texts(&changes),
+            [(7, vec!["DELETING", "COMPLETE"], true)]
+        );
         assert!(tracker.jobs.is_empty());
     }
 
     #[test]
-    fn reports_a_job_that_printed_before_it_was_seen() {
+    fn does_not_say_that_a_job_that_vanished_printed() {
         let mut tracker = Tracker::default();
         tracker.update(snapshot(0, &[]), &[]);
         let changes = tracker.update(snapshot(0, &[]), &[(3, false)]);
-        assert_eq!(job_texts(&changes), [(3, vec!["COMPLETE"], true)]);
+        assert_eq!(job_texts(&changes), [(3, vec!["UNKNOWN"], true)]);
     }
 
     #[test]
@@ -764,7 +767,7 @@ mod tests {
         follow(&mut state, "https://shop.example", "POS-58", 7);
         let done = Change::Job {
             id: 7,
-            statuses: vec![status::left_queue(&[], false)],
+            statuses: windows::job(PRINTED),
             finished: true,
         };
         state.dispatch("POS-58", vec![done]);
