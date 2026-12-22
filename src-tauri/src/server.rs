@@ -66,6 +66,25 @@ pub struct Printer {
     pub default: bool,
 }
 
+/// A printer as `printers.detail` reports it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PrinterDetails {
+    #[serde(flatten)]
+    pub printer: Printer,
+    /// Jobs waiting in the system's queue, sent by any program. `None` for network printers, and
+    /// when the system did not answer in time.
+    pub jobs: Option<usize>,
+}
+
+/// Printer and job events for one connection (`printers.startListening`). They stop when it is
+/// dropped.
+pub trait Listener: Send {
+    /// The next event, as qz-tray.js hands it to the page's printer callbacks.
+    fn next(&mut self) -> BoxFuture<'_, Option<Value>>;
+    /// Queues the latest status of each printer listened to, and of the site's jobs on them.
+    fn send_status(&self);
+}
+
 /// What the server needs from the rest of the application.
 pub trait Agent: Send + Sync + 'static {
     /// Whether `origin` may print, asking the user when there is no stored decision.
@@ -75,6 +94,22 @@ pub trait Agent: Send + Sync + 'static {
     fn revocations(&self) -> broadcast::Receiver<String>;
     fn printers(&self) -> BoxFuture<'static, Result<Vec<Printer>, String>>;
     fn print(&self, origin: &str, request: PrintRequest) -> BoxFuture<'static, Result<(), String>>;
+    /// The printers of [`Agent::printers`], with the jobs waiting in each queue.
+    fn details(&self) -> BoxFuture<'static, Result<Vec<PrinterDetails>, String>>;
+    /// Starts sending `origin` the events of `printers`, or of every printer offered to it.
+    fn listen(
+        &self,
+        origin: &str,
+        printers: Option<Vec<String>>,
+    ) -> BoxFuture<'static, Result<Box<dyn Listener>, String>>;
+    /// Cancels jobs `origin` sent while listening that have not printed: job `job` of `printer`,
+    /// every such job on `printer`, or every such job.
+    fn clear_queue(
+        &self,
+        origin: &str,
+        printer: Option<String>,
+        job: Option<u32>,
+    ) -> BoxFuture<'static, Result<(), String>>;
     /// A connection refused before the WebSocket handshake completed.
     fn rejected(&self, origin: Option<&str>, reason: Rejection);
     /// A browser refused the `wss://` certificate: this computer does not trust it yet.
@@ -312,6 +347,7 @@ where
     let mut session = Session {
         origin,
         authorized: false,
+        listening: None,
     };
     let opened = Instant::now();
     let mut last_message = opened;
@@ -341,6 +377,12 @@ where
                     Some(Ok(_)) => Reply::Nothing,
                 }
             },
+            event = next_event(&mut session.listening) => if let Some(event) = event {
+                Reply::Send(protocol::printer_event(&event))
+            } else {
+                session.listening = None;
+                Reply::Nothing
+            },
             () = tokio::time::sleep_until(deadline) => Reply::Close,
         };
         match reply {
@@ -360,6 +402,14 @@ where
     let _ = sink.close().await;
 }
 
+/// The next printer event of a connection that listens; never, for one that does not.
+async fn next_event(listening: &mut Option<StatusListening>) -> Option<Value> {
+    match listening {
+        Some(listening) => listening.listener.next().await,
+        None => std::future::pending().await,
+    }
+}
+
 enum Reply {
     Nothing,
     Send(String),
@@ -370,6 +420,14 @@ enum Reply {
 struct Session {
     origin: String,
     authorized: bool,
+    listening: Option<StatusListening>,
+}
+
+/// A connection's `printers.startListening`.
+struct StatusListening {
+    listener: Box<dyn Listener>,
+    /// The printers named; `None` for every printer offered.
+    printers: Option<Vec<String>>,
 }
 
 impl Session {
@@ -413,7 +471,7 @@ impl Session {
         self.authorized
     }
 
-    async fn call(&self, call: Call, agent: &dyn Agent) -> Result<Value, String> {
+    async fn call(&mut self, call: Call, agent: &dyn Agent) -> Result<Value, String> {
         match call {
             Call::FindPrinters { query } => {
                 let printers = agent.printers().await?;
@@ -434,9 +492,42 @@ impl Session {
                     .find(|printer| printer.default)
                     .map(|printer| printer.name)
             )),
-            Call::PrinterDetails => Ok(json!(agent.printers().await?)),
+            Call::PrinterDetails => Ok(json!(agent.details().await?)),
             Call::Print(request) => agent
                 .print(&self.origin, request)
+                .await
+                .map(|()| Value::Null),
+            Call::StartListening { printers } => {
+                // Listening again adds printers to those already listened to.
+                let known = self.listening.as_ref().map(|listening| &listening.printers);
+                let printers = match (known, printers) {
+                    (Some(None), _) | (_, None) => None,
+                    (None, Some(printers)) => Some(printers),
+                    (Some(Some(known)), Some(more)) => {
+                        let mut all = known.clone();
+                        all.extend(more.into_iter().filter(|name| !known.contains(name)));
+                        if all.len() > protocol::MAX_LISTENED_PRINTERS {
+                            return Err("Too many printers".into());
+                        }
+                        Some(all)
+                    }
+                };
+                let listener = agent.listen(&self.origin, printers.clone()).await?;
+                self.listening = Some(StatusListening { listener, printers });
+                Ok(Value::Null)
+            }
+            Call::GetStatus => {
+                if let Some(listening) = &self.listening {
+                    listening.listener.send_status();
+                }
+                Ok(Value::Null)
+            }
+            Call::StopListening => {
+                self.listening = None;
+                Ok(Value::Null)
+            }
+            Call::ClearQueue { printer, job_id } => agent
+                .clear_queue(&self.origin, printer, job_id)
                 .await
                 .map(|()| Value::Null),
             Call::Unsupported(name) => Err(format!("'{name}' is not supported by NanoPrint")),

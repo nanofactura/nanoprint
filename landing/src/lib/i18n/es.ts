@@ -410,6 +410,7 @@ qz.security.setCertificatePromise((resolve) => {
         'Chrome puede pedir permiso de acceso a la red local antes de conectarse con NanoPrint.',
         'Puertos: los mismos que qz-tray.js (`wss://localhost:8181` y `ws://localhost:8182`). Si el usuario elige otros, pasalos en `qz.websocket.connect({ port: … })`.',
         'Límites: 30 trabajos por minuto por sitio, hasta 10 copias por trabajo y mensajes de hasta 2 MiB.',
+        'Estado de la impresora: después de `qz.printers.startListening()`, la página se entera de cuándo sus trabajos se imprimen o quedan trabados, y por qué cuando la impresora lo informa (desconectada, sin papel).',
         'Solo impresión directa: archivos, puertos serie, USB, HID e impresión de píxeles, HTML o PDF no están disponibles.',
       ],
     },

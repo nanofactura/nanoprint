@@ -20,18 +20,19 @@ time it runs with no window open, so its footprint is one Rust process and a tra
 
 ## Components
 
-| Component                       | Status          | Responsibility                                                                                                                                                                              |
-| ------------------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Tray and settings window        | Done            | Tray menu, settings window on demand, language, start with the system (quietly; opened by the user, it shows the welcome or the panel), `nanoprint://` link for pages to start it (quietly) |
-| Print server                    | Done            | `ws://` and `wss://` WebSocket server on loopback; `Host`/`Origin` validation; message limits                                                                                               |
-| Protocol layer                  | Done            | qz-tray.js wire protocol subset needed for raw printing ([protocol.md](protocol.md)), in its own crate (`crates/protocol`), fuzzed                                                          |
-| Permission manager              | Done            | Per-origin consent prompt, signed allow/block store, revocation, 30-day history                                                                                                             |
-| Printer registry and transports | Partial         | OS queue in raw mode (tested on Windows; CUPS on macOS and Linux untested); network printers the user adds by address, over raw TCP (port 9100). Pending: USB, serial, BLE, Bluetooth SPP   |
-| Local TLS                       | Done (`wss://`) | Per-install certificate for `localhost`, `127.0.0.1` and `::1`, renewed while running; trust store install from the panel                                                                   |
-| Onboarding                      | Done            | First-run welcome; offers to enable secure sites then, when a browser refuses the certificate, and from a panel banner                                                                      |
-| Site identity                   | Done            | Optional name and logo sent by the page, sanitized and re-encoded ([integration.md](integration.md#site-name-and-logo))                                                                     |
-| LAN mode                        | Planned         | Opt-in listener on the LAN with device pairing                                                                                                                                              |
-| Updater                         | Done            | Signed updates from GitHub Releases, installed when no job is printing, or with automatic updates off announced on the tray icon and in the panel                                           |
+| Component                       | Status          | Responsibility                                                                                                                                                                                                                         |
+| ------------------------------- | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Tray and settings window        | Done            | Tray menu, settings window on demand, language, start with the system (quietly; opened by the user, it shows the welcome or the panel), `nanoprint://` link for pages to start it (quietly)                                            |
+| Print server                    | Done            | `ws://` and `wss://` WebSocket server on loopback; `Host`/`Origin` validation; message limits                                                                                                                                          |
+| Protocol layer                  | Done            | qz-tray.js wire protocol subset needed for raw printing ([protocol.md](protocol.md)), in its own crate (`crates/protocol`), fuzzed                                                                                                     |
+| Permission manager              | Done            | Per-origin consent prompt, signed allow/block store, revocation, 30-day history                                                                                                                                                        |
+| Printer registry and transports | Partial         | OS queue in raw mode (tested on Windows; CUPS on macOS and Linux untested); network printers the user adds by address, over raw TCP (port 9100). Pending: USB, serial, BLE, Bluetooth SPP                                              |
+| Printer status                  | Done            | Events for pages that listen: the status of the printers offered to them and of their own jobs (`monitor.rs`). Windows spooler change notifications; CUPS read on a timer. One thread per printer while a page listens, none otherwise |
+| Local TLS                       | Done (`wss://`) | Per-install certificate for `localhost`, `127.0.0.1` and `::1`, renewed while running; trust store install from the panel                                                                                                              |
+| Onboarding                      | Done            | First-run welcome; offers to enable secure sites then, when a browser refuses the certificate, and from a panel banner                                                                                                                 |
+| Site identity                   | Done            | Optional name and logo sent by the page, sanitized and re-encoded ([integration.md](integration.md#site-name-and-logo))                                                                                                                |
+| LAN mode                        | Planned         | Opt-in listener on the LAN with device pairing                                                                                                                                                                                         |
+| Updater                         | Done            | Signed updates from GitHub Releases, installed when no job is printing, or with automatic updates off announced on the tray icon and in the panel                                                                                      |
 
 Linux arm64 enables `tray-icon`'s native `ksni` backend through a target-specific dependency.
 It exports the icon as `IconPixmap` over D-Bus, avoiding AppIndicator's absolute `IconName`
@@ -68,8 +69,9 @@ evidence of the Pi issue's root cause.
 
 NanoPrint implements, in its own code, the part of the qz-tray.js wire protocol that raw printing
 needs. The reference is the public qz-tray.js API (`qz.websocket.connect`, `qz.printers.find`,
-`qz.printers.getDefault`, `qz.printers.details`, `qz.print` with raw data) plus black-box traces of
-the real client connected to NanoPrint. The protocol notes in `docs/` are written in our own words
+`qz.printers.getDefault`, `qz.printers.details`, `qz.print` with raw data, and printer status:
+`qz.printers.setPrinterCallbacks`, `startListening`, `getStatus`, `stopListening`, `clearQueue`)
+plus black-box traces of the real client connected to NanoPrint. The protocol notes in `docs/` are written in our own words
 from those traces. Calls outside that subset (files, serial, USB, HID, sockets) return a protocol
 error: they would widen the attack surface and NanoPrint does not need them.
 
@@ -248,8 +250,9 @@ carries X.509 name constraints limiting it to those loopback names and a path le
 - **System changes:** start with the system through the user's own entry (registry `Run` key,
   LaunchAgent, XDG autostart); the certificate in the user's trust store only; the signing key in
   the user's credential store; data in the user's profile, readable by that user only.
-- **Clients:** loopback only, an explicit decision per origin, and only printing and printer
-  listing, limited to the printers offered to sites: by default every printer that can print raw
+- **Clients:** loopback only, an explicit decision per origin, and only printing, printer listing
+  and printer status (of those printers, and of the site's own jobs), limited to the printers
+  offered to sites: by default every printer that can print raw
   data (not PDF and XPS writers, fax, OneNote or Remote Desktop's Easy Print), and the Printers
   tab changes that per printer; see the [threat model](threat-model.md).
 - **Outbound connections:** only to the network printers the user added, by their address
@@ -259,8 +262,9 @@ carries X.509 name constraints limiting it to those loopback names and a path le
 - **Windows of the app:** each has a capability with only the commands it calls (the settings
   window: its own commands, the app version and start with the system); the licenses window has
   none. No shell, file system, HTTP or opener plugin is included.
-- **Processes started:** `certutil` or `security` to manage the certificate and the file manager to
-  show the log folder, all with fixed argument vectors.
+- **Processes started:** `certutil` or `security` to manage the certificate, the file manager to
+  show the log folder, and on macOS and Linux CUPS's `lp`, `lpstat` and `cancel` for the printer
+  queues, all with argument vectors and printer names the system reported.
 - **Logs** (`src-tauri/src/logs.rs`): their purpose is diagnosing a problem the user reports
   (Preferences → About → Diagnostic log opens the folder). Info level in releases, debug in
   development; the WebSocket and TLS libraries only log warnings, since their debug output carries
@@ -335,16 +339,16 @@ redeploying it:
 
 ## Testing
 
-| Level         | Tool                        | Covers                                                                                                                        | Status  |
-| ------------- | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------- | ------- |
-| Unit (Rust)   | `cargo test`                | i18n, settings, protocol parsing, signed store and migrations, site name and logo checks                                      | Done    |
-| Unit (web)    | Vitest                      | Locale catalogs share keys and placeholders, message formatting                                                               | Done    |
-| Integration   | `cargo test` + tokio client | Print server: `Host`/`Origin` checks, handshake, permissions, limits, `wss://`, TLS alerts; jobs to network printers over TCP | Done    |
-| Compatibility | `cargo test` + Node         | Real qz-tray.js over `ws://` and `wss://`, with a site name, and `web-escpos-printer`                                         | Done    |
-| Fuzzing       | proptest + `cargo fuzz`     | Protocol parser: properties on every build, two minutes of coverage-guided fuzzing in CI                                      | Done    |
-| End to end    | `tauri-driver` (WebDriver)  | Settings window and permission prompt (Windows and Linux; macOS has no WebDriver support)                                     | M3      |
-| Manual        | Test page + real printers   | Printing on a 58 mm clone, an 80 mm printer and a network printer                                                             | Release |
-| Emulated      | `npm run fake-printer`      | A network printer that shows each job as a ticket preview and answers status requests                                         | Done    |
+| Level         | Tool                        | Covers                                                                                                                                                   | Status  |
+| ------------- | --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| Unit (Rust)   | `cargo test`                | i18n, settings, protocol parsing, signed store and migrations, site name and logo checks, printer status mapping, job tracking and which site hears what | Done    |
+| Unit (web)    | Vitest                      | Locale catalogs share keys and placeholders, message formatting                                                                                          | Done    |
+| Integration   | `cargo test` + tokio client | Print server: `Host`/`Origin` checks, handshake, permissions, limits, `wss://`, TLS alerts; jobs to network printers over TCP                            | Done    |
+| Compatibility | `cargo test` + Node         | Real qz-tray.js over `ws://` and `wss://`, with a site name and printer events, and `web-escpos-printer`                                                 | Done    |
+| Fuzzing       | proptest + `cargo fuzz`     | Protocol parser: properties on every build, two minutes of coverage-guided fuzzing in CI                                                                 | Done    |
+| End to end    | `tauri-driver` (WebDriver)  | Settings window and permission prompt (Windows and Linux; macOS has no WebDriver support)                                                                | M3      |
+| Manual        | Test page + real printers   | Printing on a 58 mm clone, an 80 mm printer and a network printer                                                                                        | Release |
+| Emulated      | `npm run fake-printer`      | A network printer that shows each job as a ticket preview and answers status requests                                                                    | Done    |
 
 CI runs every automated level on Windows, macOS and Linux.
 
@@ -377,8 +381,8 @@ printers installed in the operating system or reachable on the network (TCP 9100
 
 ### After 1.0
 
-Direct USB, serial and Bluetooth (BLE and SPP) transports, LAN mode with device pairing, printer
-status (paper out, cover open).
+Direct USB, serial and Bluetooth (BLE and SPP) transports, LAN mode with device pairing, status
+read from the printer itself (paper out, cover open) where the system reports none.
 
 ## Versioning
 

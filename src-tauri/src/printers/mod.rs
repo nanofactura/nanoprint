@@ -4,13 +4,18 @@
 #[cfg(not(windows))]
 mod cups;
 pub mod network;
+pub mod status;
 #[cfg(windows)]
 mod windows;
 
 #[cfg(not(windows))]
-pub use cups::{list, print_raw};
+pub use cups::{
+    POLL_IDLE, POLL_WITH_JOBS, Waker, Watch, cancel, list, print_raw, snapshot, waiting_jobs,
+};
 #[cfg(windows)]
-pub use windows::{list, print_raw};
+pub use windows::{
+    POLL_IDLE, POLL_WITH_JOBS, Waker, Watch, cancel, list, print_raw, snapshot, waiting_jobs,
+};
 
 use serde::Serialize;
 
