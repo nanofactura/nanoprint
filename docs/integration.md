@@ -106,7 +106,8 @@ function printAndWait(printer, data, jobName, timeout = 8000) {
 
 const outcome = await printAndWait(printer, data, `Ticket ${saleId}`);
 if (!outcome.printed && outcome.waiting) {
-  // Still in the queue: outcome.waiting.statusText says why (SCHEDULED, OFFLINE, PAPEROUT…).
+  // Still in the queue. If outcome.waiting.statusText is only SCHEDULED, the printer's own events
+  // (eventType PRINTER: OFFLINE, PAPER_OUT…) say why.
   // It prints when the printer comes back. To print it again later instead, cancel it:
   await qz.printers.clearQueue({ printerName: printer, jobId: outcome.waiting.jobId });
 }
@@ -120,8 +121,9 @@ if (!outcome.printed && outcome.waiting) {
   the system's print queue. `UNKNOWN` means that the job left the queue and the system did not say
   how: ask the user to check the paper before printing it again.
 - A printer that is off keeps the job in the queue. Depending on the printer and its driver, the
-  job stays `SCHEDULED` or reports `OFFLINE` or `ERROR`. Tell the user, and cancel the job if the
-  ticket will be printed again.
+  job reports `OFFLINE` or `ERROR`, or stays `SCHEDULED` while the printer sends its own `OFFLINE`
+  event. Keep the latest `PRINTER` events to tell the user why the ticket is waiting, and cancel
+  the job if the ticket will be printed again.
 - `qz.printers.getStatus()` sends the current status of each printer listened to as events (`OK`,
   `PAPER_OUT`, `OFFLINE`…), for example to warn before printing.
 - Network printers added in NanoPrint report `COMPLETE` once they take every byte, and no printer
