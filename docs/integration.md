@@ -93,7 +93,7 @@ function printAndWait(printer, data, jobName, timeout = 8000) {
       if (event.eventType !== 'JOB' || event.jobName !== jobName) return;
       last = event;
       if (event.statusText === 'COMPLETE') finish({ printed: true });
-      if (['CANCELED', 'ABORTED'].includes(event.statusText)) {
+      if (['CANCELED', 'ABORTED', 'UNKNOWN'].includes(event.statusText)) {
         finish({ printed: false, ended: event });
       }
     });
@@ -116,6 +116,9 @@ if (!outcome.printed && outcome.waiting) {
   both.
 - `COMPLETE` means the printer received every byte. Whether paper came out depends on the printer:
   many receipt printers accept data while out of paper, or report nothing at all to the system.
+- `CANCELED` and `ABORTED` mean that the ticket will not print, also when someone deleted it from
+  the system's print queue. `UNKNOWN` means that the job left the queue and the system did not say
+  how: ask the user to check the paper before printing it again.
 - A printer that is off keeps the job in the queue. Depending on the printer and its driver, the
   job stays `SCHEDULED` or reports `OFFLINE` or `ERROR`. Tell the user, and cancel the job if the
   ticket will be printed again.

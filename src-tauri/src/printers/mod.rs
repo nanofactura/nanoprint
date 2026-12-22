@@ -9,13 +9,9 @@ pub mod status;
 mod windows;
 
 #[cfg(not(windows))]
-pub use cups::{
-    POLL_IDLE, POLL_WITH_JOBS, Waker, Watch, cancel, list, print_raw, snapshot, waiting_jobs,
-};
+pub use cups::{POLL_IDLE, POLL_WITH_JOBS, Waker, Watch, cancel, list, print_raw, waiting_jobs};
 #[cfg(windows)]
-pub use windows::{
-    POLL_IDLE, POLL_WITH_JOBS, Waker, Watch, cancel, list, print_raw, snapshot, waiting_jobs,
-};
+pub use windows::{POLL_IDLE, POLL_WITH_JOBS, Waker, Watch, cancel, list, print_raw, waiting_jobs};
 
 use serde::Serialize;
 

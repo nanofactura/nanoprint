@@ -84,7 +84,7 @@ pub fn print_raw(printer: &str, job_name: &str, data: &[u8]) -> Result<Option<u3
 }
 
 /// The printer's state, and that of each job of `jobs` CUPS still knows about, finished or not.
-pub fn snapshot(printer: &str, jobs: &[u32]) -> Result<Snapshot, Error> {
+fn snapshot(printer: &str, jobs: &[u32]) -> Result<Snapshot, Error> {
     let state = lpstat(&["-l", "-p", printer])?;
     let (disabled, reasons) = printer_state(&state);
     let mut snapshot = Snapshot {
@@ -140,8 +140,11 @@ pub fn cancel(printer: &str, job: u32) -> Result<(), Error> {
     }
 }
 
-/// Paces the reads of a watched printer; CUPS's tools report no changes, so it only waits.
-pub struct Watch(Arc<Signal>);
+/// Reads a printer and its queue. CUPS's tools report no changes, so it only paces the reads.
+pub struct Watch {
+    printer: String,
+    signal: Arc<Signal>,
+}
 
 /// Ends a [`Watch::wait`] early, from any thread.
 #[derive(Clone)]
@@ -155,19 +158,27 @@ struct Signal {
 
 impl Watch {
     #[allow(clippy::unnecessary_wraps)] // Opening can fail on Windows.
-    pub fn open(_printer: &str) -> Result<Self, Error> {
-        Ok(Self(Arc::default()))
+    pub fn open(printer: &str) -> Result<Self, Error> {
+        Ok(Self {
+            printer: printer.to_owned(),
+            signal: Arc::default(),
+        })
     }
 
     pub fn waker(&self) -> Waker {
-        Waker(Arc::clone(&self.0))
+        Waker(Arc::clone(&self.signal))
+    }
+
+    /// The printer's state, and that of each job of `jobs` CUPS still knows about.
+    pub fn snapshot(&mut self, jobs: &[u32]) -> Result<Snapshot, Error> {
+        snapshot(&self.printer, jobs)
     }
 
     /// Returns when the [`Waker`] was used or `timeout` passed.
     pub fn wait(&mut self, timeout: Duration) {
-        let woken = self.0.woken.lock().unwrap_or_else(PoisonError::into_inner);
-        let (mut woken, _) = self
-            .0
+        let signal = &self.signal;
+        let woken = signal.woken.lock().unwrap_or_else(PoisonError::into_inner);
+        let (mut woken, _) = signal
             .condvar
             .wait_timeout_while(woken, timeout, |woken| !*woken)
             .unwrap_or_else(PoisonError::into_inner);
