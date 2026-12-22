@@ -4,7 +4,9 @@
 
 use std::{
     collections::VecDeque,
-    io, ptr, slice,
+    io,
+    ptr::{self, NonNull},
+    slice,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -498,7 +500,7 @@ impl Changes {
         if ok == 0 {
             return Err(os_error("FindNextPrinterChangeNotification"));
         }
-        Ok(NotifyInfo(info.cast()))
+        Ok(NotifyInfo(NonNull::new(info.cast())))
     }
 }
 
@@ -523,26 +525,28 @@ fn with_job_status_options<T>(
     call(&raw const options)
 }
 
-/// What a notification carried. Null when it only says that something changed.
-struct NotifyInfo(*mut PRINTER_NOTIFY_INFO);
+/// What a notification carried. `None` when it only says that something changed.
+struct NotifyInfo(Option<NonNull<PRINTER_NOTIFY_INFO>>);
 
 impl NotifyInfo {
     fn discarded(&self) -> bool {
-        // SAFETY: null, or the spooler's initialized structure, freed only on drop.
-        unsafe { self.0.as_ref() }
-            .is_some_and(|info| info.Flags & PRINTER_NOTIFY_INFO_DISCARDED != 0)
+        self.0.is_some_and(|info| {
+            // SAFETY: the spooler's initialized structure, freed only on drop.
+            unsafe { info.as_ref() }.Flags & PRINTER_NOTIFY_INFO_DISCARDED != 0
+        })
     }
 
     fn job_statuses(&self) -> Vec<(u32, u32)> {
-        if self.0.is_null() {
+        let Some(info) = self.0 else {
             return Vec::new();
-        }
-        // SAFETY: not null, so the spooler's structure, followed by `Count` initialized entries
-        // that live until it is freed on drop.
+        };
+        let info = info.as_ptr();
+        // SAFETY: the spooler's structure, followed by `Count` initialized entries that live until
+        // it is freed on drop.
         let entries = unsafe {
             slice::from_raw_parts(
-                (&raw const (*self.0).aData).cast::<PRINTER_NOTIFY_INFO_DATA>(),
-                (*self.0).Count as usize,
+                (&raw const (*info).aData).cast::<PRINTER_NOTIFY_INFO_DATA>(),
+                (*info).Count as usize,
             )
         };
         entries
@@ -556,9 +560,9 @@ impl NotifyInfo {
 
 impl Drop for NotifyInfo {
     fn drop(&mut self) {
-        if !self.0.is_null() {
+        if let Some(info) = self.0 {
             // SAFETY: it came from FindNextPrinterChangeNotification and is freed exactly once.
-            unsafe { FreePrinterNotifyInfo(self.0) };
+            unsafe { FreePrinterNotifyInfo(info.as_ptr()) };
         }
     }
 }

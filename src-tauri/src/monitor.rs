@@ -425,12 +425,10 @@ fn watch(state: &Mutex<State>, printer: &str, ready: oneshot::Sender<Result<(), 
             .collect();
         match snapshot {
             Ok(snapshot) => {
-                let changes = state
-                    .watchers
-                    .get_mut(printer)
-                    .map(|watcher| watcher.tracker.update(snapshot, &followed))
-                    .unwrap_or_default();
-                state.dispatch(printer, changes);
+                if let Some(watcher) = state.watchers.get_mut(printer) {
+                    let changes = watcher.tracker.update(snapshot, &followed);
+                    state.dispatch(printer, changes);
+                }
             }
             Err(error) => log::debug!("could not read printer {printer}: {error}"),
         }
