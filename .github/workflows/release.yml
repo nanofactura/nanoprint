@@ -63,7 +63,7 @@ jobs:
         with:
           node-version-file: .nvmrc
           package-manager-cache: false
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-about@0.9.2
       - run: npm ci
@@ -98,7 +98,7 @@ jobs:
             || echo "::warning::Could not mark the signing certificate as trusted; codesign decides."
           echo "APPLE_SIGNING_IDENTITY=NanoPrint Code Signing" >> "$GITHUB_ENV"
       - id: tauri
-        uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1.0.0
+        uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # v1.0.1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Signs the update artifacts and latest.json; NanoPrint installs only updates signed with
