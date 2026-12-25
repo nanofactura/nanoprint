@@ -25,10 +25,10 @@
     "@fontsource-variable/geist-mono": "^5.3.1",
     "@point-of-sale/receipt-printer-encoder": "^4.0.1",
     "qz-tray": "^2.3.0",
-    "svelte": "^5.61.0"
+    "svelte": "^5.61.1"
   },
   "devDependencies": {
-    "@lucide/svelte": "^1.91.0",
+    "@lucide/svelte": "^1.94.0",
     "@resvg/resvg-js": "^2.6.2",
     "@sveltejs/adapter-static": "^4.0.1",
     "@sveltejs/kit": "^3.5.3",
@@ -38,10 +38,10 @@
     "prettier": "^3.10.3",
     "prettier-plugin-svelte": "^4.2.0",
     "prettier-plugin-tailwindcss": "^0.8.1",
-    "svelte-check": "^4.8.0",
+    "svelte-check": "^4.8.1",
     "tailwindcss": "^4.3.3",
     "typescript": "~6.0.3",
-    "vite": "^8.4.3",
-    "wrangler": "4.173.1"
+    "vite": "^8.4.4",
+    "wrangler": "4.176.0"
   }
 }
