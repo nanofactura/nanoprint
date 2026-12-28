@@ -7,6 +7,8 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-28
+
 ### Added
 
 - Bluetooth printers. Add them in the Printers tab, with no driver and no COM port; pages see them by
@@ -190,7 +192,8 @@ First public release.
 - Windows uninstaller cleanup: removes the certificate from the trust store and the signing key
   when the user deletes NanoPrint's data.
 
-[Unreleased]: https://github.com/nanofactura/nanoprint/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/nanofactura/nanoprint/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/nanofactura/nanoprint/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/nanofactura/nanoprint/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/nanofactura/nanoprint/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/nanofactura/nanoprint/compare/v0.4.0...v0.5.0

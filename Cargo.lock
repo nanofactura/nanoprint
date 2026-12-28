@@ -2616,7 +2616,7 @@ dependencies = [
 
 [[package]]
 name = "nanoprint"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "apple-native-keyring-store",
  "base64 0.23.1",
@@ -2665,7 +2665,7 @@ dependencies = [
 
 [[package]]
 name = "nanoprint-protocol"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "base64 0.23.1",
  "hex",
