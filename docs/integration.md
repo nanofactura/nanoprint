@@ -263,9 +263,9 @@ A network receipt printer (Ethernet or Wi-Fi) works in two ways: installed in th
 like any other printer, or added in NanoPrint by IP address and port (usually 9100). Added in
 NanoPrint, it needs no driver, and NanoPrint sends it one job at a time.
 
-A Bluetooth receipt printer is added in NanoPrint's Printers tab, on Windows and Linux. Pages use it
-by its name, like any other. Printers with classic Bluetooth (SPP) are paired in the system's settings
-first; those with Bluetooth Low Energy work on Windows only. Each job connects to the printer and
+A Bluetooth receipt printer is added in NanoPrint's Printers tab. Pages use it by its name, like any
+other. Printers with classic Bluetooth (SPP) are paired in the system's settings first; those with
+Bluetooth Low Energy need no pairing. Each job connects to the printer and
 waits two seconds after the last byte, so `qz.print()` takes a few seconds to resolve. It can take
 50 seconds only to reach a printer that does not answer at first: if your page has a time limit of
 its own, make it two minutes for printers whose `connection` is `Bluetooth`, or it will report a

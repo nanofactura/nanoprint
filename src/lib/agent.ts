@@ -183,8 +183,8 @@ export function addNetworkPrinter(name: string, host: string, port: number): Pro
 }
 
 /**
- * The devices paired with this computer and, on Windows, those with Bluetooth Low Energy nearby,
- * which takes about five seconds. Those that say they are printers come first.
+ * The devices paired with this computer and those with Bluetooth Low Energy nearby, which takes
+ * about five seconds. Those that say they are printers come first.
  */
 export function listBluetoothDevices(): Promise<BluetoothDevice[]> {
   return invoke<BluetoothDevice[]>('list_bluetooth_devices');

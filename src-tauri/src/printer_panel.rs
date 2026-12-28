@@ -142,6 +142,7 @@ pub async fn add_network_printer(
 pub async fn list_bluetooth_devices() -> Result<Vec<bluetooth::Device>, UiError> {
     bluetooth::devices().await.map_err(|error| match error {
         bluetooth::Error::Unavailable => UiError::new("bluetooth_unavailable"),
+        bluetooth::Error::Denied => UiError::new("bluetooth_denied"),
         error @ bluetooth::Error::System(_) => UiError::with_detail("bluetooth_failed", &error),
     })
 }

@@ -28,6 +28,7 @@ const codes = [
   'printer_name_taken',
   'bluetooth_address_invalid',
   'bluetooth_unavailable',
+  'bluetooth_denied',
   'bluetooth_failed',
   'unexpected',
 ] as const;

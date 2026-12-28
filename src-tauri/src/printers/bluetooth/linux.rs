@@ -1,8 +1,10 @@
-//! Bluetooth through BlueZ, the Linux Bluetooth service, over D-Bus: NanoPrint registers as a
-//! client of the Serial Port Profile while it has jobs, asks BlueZ to connect it to the printer, and
-//! gets the connection's socket.
+//! Bluetooth through BlueZ, the Linux Bluetooth service, over D-Bus. For classic printers,
+//! NanoPrint registers as a client of the Serial Port Profile while it has jobs, asks BlueZ to
+//! connect it to the printer, and gets the connection's socket.
 // zbus's `interface` macro reads every argument, also those a method ignores.
 #![allow(clippy::used_underscore_binding)]
+
+mod low_energy;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -29,7 +31,7 @@ use zbus::{
 
 use super::{
     Address, BluetoothPrinter, CLOSE_DELAY, Device, Error, Kind, SEND_BUFFER, Turn, WRITE_TIMEOUT,
-    is_printer,
+    is_printer, merge,
 };
 
 const BLUEZ: &str = "org.bluez";
@@ -51,6 +53,12 @@ impl From<zbus::Error> for Error {
         match fdo::Error::from(error) {
             // BlueZ is not installed or not running.
             fdo::Error::ServiceUnknown(_) | fdo::Error::NameHasNoOwner(_) => Self::Unavailable,
+            // Bluetooth is off.
+            fdo::Error::ZBus(zbus::Error::MethodError(name, ..))
+                if name.as_str() == "org.bluez.Error.NotReady" =>
+            {
+                Self::Unavailable
+            }
             fdo::Error::ZBus(error) => Self::System(error.to_string()),
             error => Self::System(error.to_string()),
         }
@@ -64,13 +72,32 @@ impl From<io::Error> for Error {
 }
 
 pub async fn devices() -> Result<Vec<Device>, Error> {
-    let devices = known_devices(&system_bus().await?).await?;
-    Ok(devices.into_iter().map(|(_, device)| device).collect())
+    list(&system_bus().await?).await
+}
+
+async fn list(bus: &Connection) -> Result<Vec<Device>, Error> {
+    let paired: Vec<_> = known_devices(bus)
+        .await?
+        .into_iter()
+        .map(|(_, device)| device)
+        .collect();
+    match low_energy::devices(bus).await {
+        Ok(nearby) => Ok(merge(paired, nearby)),
+        // BlueZ lists what is paired also while Bluetooth is off.
+        Err(error) if paired.is_empty() => Err(error),
+        Err(error) => {
+            log::warn!("could not look for Bluetooth Low Energy devices: {error}");
+            Ok(paired)
+        }
+    }
 }
 
 pub async fn send(printer: &BluetoothPrinter, data: Vec<u8>, turn: Turn) -> Result<(), Error> {
     /// The profile that the jobs in progress share.
     static PROFILE: LazyLock<Shared> = LazyLock::new(Shared::default);
+    if printer.kind != Kind::Classic {
+        return low_energy::send(system_bus().await?, printer.address, &data, turn).await;
+    }
     let _turn = turn;
     let lease = timeout(CONNECT_TIMEOUT, Lease::take(&PROFILE, system_bus()))
         .await
@@ -108,9 +135,21 @@ async fn print(profile: &Profile, address: Address, data: &[u8]) -> Result<(), E
     Ok(())
 }
 
-/// The paired devices that offer a serial port, and where BlueZ keeps them. BlueZ keeps one per
-/// Bluetooth adapter: of a device paired with several, the one of an adapter that is on.
+/// The paired devices that offer a serial port, and where BlueZ keeps them.
 async fn known_devices(bus: &Connection) -> Result<Vec<(OwnedObjectPath, Device)>, Error> {
+    let mut devices: Vec<_> = objects(bus)
+        .await?
+        .into_iter()
+        .filter_map(|(path, interfaces)| Some((path, device(&interfaces)?)))
+        .collect();
+    let mut seen = HashSet::new();
+    devices.retain(|(_, device)| seen.insert(device.address));
+    Ok(devices)
+}
+
+/// All that BlueZ knows. It keeps a device once per Bluetooth adapter that saw it: those of an
+/// adapter that is on come first.
+async fn objects(bus: &Connection) -> Result<Vec<(OwnedObjectPath, Interfaces)>, Error> {
     let objects = timeout(ANSWER_TIMEOUT, async {
         ObjectManagerProxy::builder(bus)
             .destination(BLUEZ)?
@@ -123,71 +162,93 @@ async fn known_devices(bus: &Connection) -> Result<Vec<(OwnedObjectPath, Device)
     })
     .await
     .map_err(|_| Error::System("the Bluetooth service did not answer".into()))??;
-    // An adapter's devices are under its path.
-    let on: HashSet<String> = objects
-        .iter()
-        .filter(|(_, interfaces)| {
-            properties(interfaces, ADAPTER)
-                .and_then(|adapter| adapter.get("Powered")?.downcast_ref::<bool>().ok())
-                .unwrap_or_default()
-        })
-        .map(|(path, _)| path.as_str().to_owned())
-        .collect();
-    let mut devices: Vec<_> = objects
-        .into_iter()
-        .filter_map(|(path, interfaces)| Some((path, device(&interfaces)?)))
-        .collect();
-    devices.sort_by_cached_key(|(path, _)| {
+    let mut objects: Vec<_> = objects.into_iter().collect();
+    let on = adapters(&objects);
+    objects.sort_by_cached_key(|(path, _)| {
+        // An adapter's devices are under its path.
         let adapter = path
             .as_str()
             .rsplit_once('/')
             .map_or("", |(parent, _)| parent);
-        (!on.contains(adapter), path.as_str().to_owned())
+        let on = on.iter().any(|on| on.as_str() == adapter);
+        (!on, path.as_str().to_owned())
     });
-    let mut seen = HashSet::new();
-    devices.retain(|(_, device)| seen.insert(device.address));
-    Ok(devices)
+    Ok(objects)
 }
 
-type Interfaces = HashMap<OwnedInterfaceName, HashMap<String, OwnedValue>>;
+/// The Bluetooth adapters that are on.
+fn adapters(objects: &[(OwnedObjectPath, Interfaces)]) -> Vec<OwnedObjectPath> {
+    objects
+        .iter()
+        .filter(|(_, interfaces)| {
+            properties(interfaces, ADAPTER).is_some_and(|adapter| flag(adapter, "Powered"))
+        })
+        .map(|(path, _)| path.clone())
+        .collect()
+}
 
-fn properties<'a>(
-    interfaces: &'a Interfaces,
-    interface: &str,
-) -> Option<&'a HashMap<String, OwnedValue>> {
+type Properties = HashMap<String, OwnedValue>;
+type Interfaces = HashMap<OwnedInterfaceName, Properties>;
+
+fn properties<'a>(interfaces: &'a Interfaces, interface: &str) -> Option<&'a Properties> {
     interfaces
         .iter()
         .find(|(name, _)| name.as_str() == interface)
         .map(|(_, properties)| properties)
 }
 
+fn text(properties: &Properties, name: &str) -> Option<String> {
+    properties.get(name)?.downcast_ref::<String>().ok()
+}
+
+fn flag(properties: &Properties, name: &str) -> bool {
+    properties
+        .get(name)
+        .and_then(|value| value.downcast_ref::<bool>().ok())
+        .unwrap_or_default()
+}
+
+fn texts(properties: &Properties, name: &str) -> Vec<String> {
+    properties
+        .get(name)
+        .and_then(|values| Vec::<String>::try_from(values.try_clone().ok()?).ok())
+        .unwrap_or_default()
+}
+
+fn address(properties: &Properties) -> Option<Address> {
+    text(properties, "Address")?.parse().ok()
+}
+
+/// The name the user gave the device, or its own. Empty if it has none: BlueZ then makes one up
+/// from the address.
+fn name(properties: &Properties, address: Address) -> String {
+    let name = text(properties, "Alias").unwrap_or_default();
+    let made_up = name.replace('-', ":").parse() == Ok(address);
+    if made_up { String::new() } else { name }
+}
+
+/// A paired device that offers a serial port.
 fn device(interfaces: &Interfaces) -> Option<Device> {
     let properties = properties(interfaces, DEVICE)?;
-    let text = |name| properties.get(name)?.downcast_ref::<String>().ok();
-    if !properties.get("Paired")?.downcast_ref::<bool>().ok()? {
+    // Only devices with Low Energy make up their address.
+    let made_up = text(properties, "AddressType").is_some_and(|kind| kind == "random");
+    if !flag(properties, "Paired") || made_up {
         return None;
     }
     // Missing until BlueZ asks the device for its services.
-    let services = properties
-        .get("UUIDs")
-        .and_then(|services| Vec::<String>::try_from(services.try_clone().ok()?).ok())
-        .unwrap_or_default();
+    let services = texts(properties, "UUIDs");
     let serial = |service: &String| service.eq_ignore_ascii_case(SERIAL_PORT);
     if !services.is_empty() && !services.iter().any(serial) {
         return None;
     }
-    let address: Address = text("Address")?.parse().ok()?;
+    let address = address(properties)?;
     let class = properties
         .get("Class")
         .and_then(|class| class.downcast_ref::<u32>().ok())
         .unwrap_or_default();
-    // The name the user gave it, or its own. For a device without one, BlueZ makes it up from the
-    // address.
-    let name = text("Alias").unwrap_or_default();
-    let made_up = name.replace('-', ":").parse() == Ok(address);
     let printer = is_printer(class);
     Some(Device {
-        name: if made_up { String::new() } else { name },
+        name: name(properties, address),
         address,
         kind: Kind::Classic,
         printer,
@@ -267,8 +328,8 @@ impl Profile {
     }
 }
 
-/// The profile while there are jobs, and how many. The lock is held to register and unregister it, so
-/// one ends before the other starts.
+/// The profile while there are jobs, and how many. The lock is held to register and unregister it,
+/// so one ends before the other starts.
 type Shared = Arc<tokio::sync::Mutex<Jobs>>;
 
 #[derive(Default)]

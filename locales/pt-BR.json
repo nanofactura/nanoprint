@@ -128,6 +128,7 @@
   "error.code.printer_name_taken": "Já existe uma impressora com esse nome",
   "error.code.bluetooth_address_invalid": "Escolha um dispositivo",
   "error.code.bluetooth_unavailable": "O Bluetooth está desligado ou este computador não tem Bluetooth",
+  "error.code.bluetooth_denied": "O NanoPrint não tem permissão para usar o Bluetooth. Permita em Ajustes do Sistema → Privacidade e Segurança → Bluetooth e abra o NanoPrint de novo",
   "error.code.bluetooth_failed": "Não foi possível procurar dispositivos Bluetooth",
   "onboarding.welcome.trayWindows": "Se o ícone não aparecer, clique na seta ^ ao lado do relógio para encontrá-lo. Para deixá-lo visível, arraste-o para a barra de tarefas.",
   "settings.printers.description": "Impressoras instaladas neste computador e as que você adicionou. Os sites só veem as que você disponibilizar.",
@@ -194,5 +195,6 @@
   "settings.updates.package": "Esta instalação recebe atualizações pelo gerenciador de pacotes do sistema (.deb ou .rpm).",
   "error.code.update_failed": "Não foi possível instalar a atualização",
   "error.code.update_download_failed": "Não foi possível baixar a atualização",
-  "error.code.update_not_ready": "Nenhuma atualização foi baixada para instalar"
+  "error.code.update_not_ready": "Nenhuma atualização foi baixada para instalar",
+  "macos.bluetoothUsage": "O NanoPrint usa o Bluetooth para imprimir nas impressoras Bluetooth que você adicionar."
 }

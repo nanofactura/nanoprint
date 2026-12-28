@@ -21,8 +21,6 @@
 
   /** The port of raw TCP printing, which nearly every network receipt printer uses. */
   const RAW_PORT = '9100';
-  /** NanoPrint does not print over Bluetooth on macOS (`printers/bluetooth/unsupported.rs`). */
-  const bluetoothSupported = !navigator.userAgent.includes('Mac');
 
   /** `refreshKey` changes when the panel regains focus, so the list reloads. */
   let { refreshKey, onerror }: { refreshKey: number; onerror: (message: string) => void } =
@@ -283,12 +281,10 @@
           <PlusIcon class="size-4" />
           {t('settings.printers.add')}
         </Button>
-        {#if bluetoothSupported}
-          <Button variant="outline" size="sm" onclick={() => (addingBluetooth = true)}>
-            <PlusIcon class="size-4" />
-            {t('settings.printers.addBluetooth')}
-          </Button>
-        {/if}
+        <Button variant="outline" size="sm" onclick={() => (addingBluetooth = true)}>
+          <PlusIcon class="size-4" />
+          {t('settings.printers.addBluetooth')}
+        </Button>
       </div>
     {/if}
   </Card.Content>

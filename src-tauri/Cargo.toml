@@ -79,6 +79,46 @@ windows-sys = { version = "0.101", features = [
 
 [target.'cfg(target_os = "macos")'.dependencies]
 apple-native-keyring-store = { version = "1", features = ["keychain"] }
+# Bluetooth, which only Apple's frameworks offer. Of the same family as Tauri's own bindings.
+dispatch2 = { version = "0.3", default-features = false, features = ["objc2", "std"] }
+objc2 = "0.6"
+objc2-core-bluetooth = { version = "0.3", default-features = false, features = [
+  "CBAdvertisementData",
+  "CBAttribute",
+  "CBCentralManager",
+  "CBCentralManagerConstants",
+  "CBCharacteristic",
+  "CBManager",
+  "CBPeer",
+  "CBPeripheral",
+  "CBService",
+  "CBUUID",
+  "bitflags",
+  "dispatch2",
+  "std",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+  "NSArray",
+  "NSData",
+  "NSDictionary",
+  "NSError",
+  "NSObject",
+  "NSString",
+  "NSUUID",
+  "NSValue",
+  "std",
+] }
+objc2-io-bluetooth = { version = "0.3", default-features = false, features = [
+  "Bluetooth",
+  "IOBluetoothDevice",
+  "IOBluetoothObject",
+  "IOBluetoothRFCOMMChannel",
+  "IOBluetoothSDPServiceRecord",
+  "IOBluetoothSDPUUID",
+  "objc2",
+  "objc2-foundation",
+  "std",
+] }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 zbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] }

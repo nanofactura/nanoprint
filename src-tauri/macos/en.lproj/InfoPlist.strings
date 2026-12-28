@@ -1,0 +1,2 @@
+/* "macos.bluetoothUsage" of locales/en.json, which a test keeps in step. */
+"NSBluetoothAlwaysUsageDescription" = "NanoPrint uses Bluetooth to print to the Bluetooth printers you add.";

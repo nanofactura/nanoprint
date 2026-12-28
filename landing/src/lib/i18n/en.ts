@@ -108,7 +108,7 @@ await qz.print(config, [{ type: 'raw', format: 'command', flavor: 'base64', data
     },
     printers: {
       title: 'Supported printers',
-      text: 'Thermal receipt and kitchen printers that understand ESC/POS, 58 or 80 mm wide, connected by USB, over the network or, on Windows and Linux, by Bluetooth. ESC/POS is the language of most receipt printers.',
+      text: 'Thermal receipt and kitchen printers that understand ESC/POS, 58 or 80 mm wide, connected by USB, over the network or by Bluetooth. ESC/POS is the language of most receipt printers.',
       driversTitle: 'Do I need a driver?',
       drivers: [
         {
@@ -129,7 +129,7 @@ await qz.print(config, [{ type: 'raw', format: 'command', flavor: 'base64', data
         },
         {
           os: 'Bluetooth printer',
-          text: "On Windows and Linux it needs no driver. Turn it on and add it in NanoPrint's Printers tab. If it does not show up, pair it first in the system's Bluetooth settings.",
+          text: "It needs no driver. Turn it on and add it in NanoPrint's Printers tab. If it does not show up, pair it first in the system's Bluetooth settings.",
         },
       ],
       note: 'NanoPrint does not install drivers, so it needs no administrator rights. Virtual printers (PDF, XPS, fax) are not offered to sites.',
@@ -217,7 +217,7 @@ await qz.print(config, [{ type: 'raw', format: 'command', flavor: 'base64', data
         },
         {
           q: 'Which printers work?',
-          a: "ESC/POS thermal receipt and kitchen printers, 58 or 80 mm, connected by USB, over the network or, on Windows and Linux, by Bluetooth: installed in the system or, for network and Bluetooth printers, added in NanoPrint. NanoPrint's panel prints a test page and chooses which printers sites can see.",
+          a: "ESC/POS thermal receipt and kitchen printers, 58 or 80 mm, connected by USB, over the network or by Bluetooth: installed in the system or, for network and Bluetooth printers, added in NanoPrint. NanoPrint's panel prints a test page and chooses which printers sites can see.",
         },
         {
           q: 'Do I need a special driver?',
@@ -225,7 +225,7 @@ await qz.print(config, [{ type: 'raw', format: 'command', flavor: 'base64', data
         },
         {
           q: 'Does it work with Bluetooth printers?',
-          a: "Yes, from version 0.8.0, on Windows and Linux. Turn the printer on, disconnect it from any phone and add it in NanoPrint's Printers tab. If it does not show up, pair it first in the system's Bluetooth settings. Printers that have only Bluetooth Low Energy (BLE) work only on Windows for now. It is not available on macOS yet.",
+          a: "Yes, from version 0.8.0. Turn the printer on, disconnect it from any phone and add it in NanoPrint's Printers tab. If it does not show up, pair it first in the system's Bluetooth settings. On a Mac, allow it when macOS asks whether NanoPrint may use Bluetooth. This is new, and we have not tried it with a real printer on Linux and macOS yet: if yours does not print, tell us on GitHub.",
         },
         {
           q: 'Can a web page print without me noticing?',

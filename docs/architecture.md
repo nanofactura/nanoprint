@@ -20,19 +20,19 @@ time it runs with no window open, so its footprint is one Rust process and a tra
 
 ## Components
 
-| Component                       | Status          | Responsibility                                                                                                                                                                                                                                                                                                                                            |
-| ------------------------------- | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Tray and settings window        | Done            | Tray menu, settings window on demand, language, start with the system (quietly; opened by the user, it shows the welcome or the panel), `nanoprint://` link for pages to start it (quietly)                                                                                                                                                               |
-| Print server                    | Done            | `ws://` and `wss://` WebSocket server on loopback; `Host`/`Origin` validation; message limits                                                                                                                                                                                                                                                             |
-| Protocol layer                  | Done            | qz-tray.js wire protocol subset needed for raw printing ([protocol.md](protocol.md)), in its own crate (`crates/protocol`), fuzzed                                                                                                                                                                                                                        |
-| Permission manager              | Done            | Per-origin consent prompt, signed allow/block store, revocation, 30-day history                                                                                                                                                                                                                                                                           |
-| Printer registry and transports | Partial         | OS queue in raw mode (tested on Windows; CUPS on macOS and Linux untested); network printers the user adds by address, over raw TCP (port 9100); Bluetooth printers the user adds, over SPP (Windows and Linux, not yet tested with a real printer) or BLE (Windows, tested with a 58 mm printer). Pending: USB, serial, BLE on Linux, Bluetooth on macOS |
-| Printer status                  | Done            | Events for pages that listen: the status of the printers offered to them and of their own jobs (`monitor.rs`). Windows spooler change notifications; CUPS read on a timer. One thread per printer while a page listens, none otherwise                                                                                                                    |
-| Local TLS                       | Done (`wss://`) | Per-install certificate for `localhost`, `127.0.0.1` and `::1`, renewed while running; trust store install from the panel                                                                                                                                                                                                                                 |
-| Onboarding                      | Done            | First-run welcome; offers to enable secure sites then, when a browser refuses the certificate, and from a panel banner                                                                                                                                                                                                                                    |
-| Site identity                   | Done            | Optional name and logo sent by the page, sanitized and re-encoded ([integration.md](integration.md#site-name-and-logo))                                                                                                                                                                                                                                   |
-| LAN mode                        | Planned         | Opt-in listener on the LAN with device pairing                                                                                                                                                                                                                                                                                                            |
-| Updater                         | Done            | Signed updates from GitHub Releases, installed when no job is printing, or with automatic updates off announced on the tray icon and in the panel                                                                                                                                                                                                         |
+| Component                       | Status          | Responsibility                                                                                                                                                                                                                                                                 |
+| ------------------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Tray and settings window        | Done            | Tray menu, settings window on demand, language, start with the system (quietly; opened by the user, it shows the welcome or the panel), `nanoprint://` link for pages to start it (quietly)                                                                                    |
+| Print server                    | Done            | `ws://` and `wss://` WebSocket server on loopback; `Host`/`Origin` validation; message limits                                                                                                                                                                                  |
+| Protocol layer                  | Done            | qz-tray.js wire protocol subset needed for raw printing ([protocol.md](protocol.md)), in its own crate (`crates/protocol`), fuzzed                                                                                                                                             |
+| Permission manager              | Done            | Per-origin consent prompt, signed allow/block store, revocation, 30-day history                                                                                                                                                                                                |
+| Printer registry and transports | Partial         | OS queue in raw mode (tested on Windows; CUPS on macOS and Linux untested); network printers the user adds by address, over raw TCP (port 9100); Bluetooth printers the user adds, over SPP or BLE (tested with a real printer only over BLE on Windows). Pending: USB, serial |
+| Printer status                  | Done            | Events for pages that listen: the status of the printers offered to them and of their own jobs (`monitor.rs`). Windows spooler change notifications; CUPS read on a timer. One thread per printer while a page listens, none otherwise                                         |
+| Local TLS                       | Done (`wss://`) | Per-install certificate for `localhost`, `127.0.0.1` and `::1`, renewed while running; trust store install from the panel                                                                                                                                                      |
+| Onboarding                      | Done            | First-run welcome; offers to enable secure sites then, when a browser refuses the certificate, and from a panel banner                                                                                                                                                         |
+| Site identity                   | Done            | Optional name and logo sent by the page, sanitized and re-encoded ([integration.md](integration.md#site-name-and-logo))                                                                                                                                                        |
+| LAN mode                        | Planned         | Opt-in listener on the LAN with device pairing                                                                                                                                                                                                                                 |
+| Updater                         | Done            | Signed updates from GitHub Releases, installed when no job is printing, or with automatic updates off announced on the tray icon and in the panel                                                                                                                              |
 
 Linux arm64 enables `tray-icon`'s native `ksni` backend through a target-specific dependency.
 It exports the icon as `IconPixmap` over D-Bus, avoiding AppIndicator's absolute `IconName`
@@ -110,8 +110,13 @@ printer's port 9100. The user pairs them in the system's settings.
   it, and it ends with the last one. Of a printer paired with several Bluetooth adapters, NanoPrint
   uses the one that is on.
 
-**BLE** printers (Windows only, through WinRT) have no serial port but a GATT service with a
-characteristic that takes the bytes, up to 100 at a time.
+- **macOS:** IOBluetooth, on the main thread, as it is not thread-safe. The channel is asked to the
+  printer on each job.
+
+**BLE** printers have no serial port but a GATT service with a characteristic that takes the bytes,
+up to 100 at a time. NanoPrint reaches them through WinRT on Windows, BlueZ on Linux and Core
+Bluetooth on macOS; what it writes, where and how fast is the same on the three
+(`bluetooth/low_energy.rs`).
 
 - No standard defines that service. NanoPrint knows the ones receipt printers use and writes to no
   other: it cannot know what that would do to a device. When a printer has none of them, the
@@ -125,18 +130,25 @@ characteristic that takes the bytes, up to 100 at a time.
 - A job may take up to five minutes, some 900 KB: without a limit, one message could keep the
   printer busy for hours.
 - Many of these printers cannot be paired. NanoPrint searches for five seconds when the user opens
-  the form to add one or asks again. Windows only connects to an unpaired device it heard from
-  lately, so when a printer does not answer NanoPrint listens for it, up to ten seconds, and tries
-  once more.
+  the form to add one or asks again. Systems connect to an unpaired device only if they heard from
+  it lately, so when a printer does not answer NanoPrint listens for it, up to ten seconds, and
+  tries once more.
 
-**macOS** is not supported yet. It needs IOBluetooth or Core Bluetooth and the user's consent to use
-Bluetooth. The Printers tab does not offer it there.
+macOS differs in two ways. It asks the user whether NanoPrint may use Bluetooth, the first time the
+form to add a printer opens, with the text of `src-tauri/Info.plist` and its translations. And it
+does not tell the address of a BLE device, only a UUID that means nothing on another Mac: a printer
+with both kinds of Bluetooth is listed twice there.
+
+So far, only BLE on Windows has been tried with a real printer. The code for Linux is tested against
+a simulated BlueZ. That for macOS has hardly any tests of its own, as Apple's frameworks cannot be
+simulated.
 
 Each job uses one connection, one job at a time per printer, with time limits. The connection stays
 open for two seconds after the last byte: many printers have a Bluetooth module that drops what it
 has not handed over yet when the connection ends, which would lose the end of the ticket and its
 cut. For the same reason, NanoPrint has the system hold only 2 KB of a classic job at a time: by
-default it holds tens of KB, and the two seconds would be over before the printer got them.
+default it holds tens of KB, and the two seconds would be over before the printer got them. On macOS
+it waits for each piece to leave before it hands over the next.
 
 Revoking a site stops its jobs to the printers added in NanoPrint, and removing a printer stops
 those going to it, even halfway through a ticket. Jobs in the system's queue are canceled there.
@@ -405,7 +417,7 @@ redeploying it:
 | Compatibility | `cargo test` + Node         | Real qz-tray.js over `ws://` and `wss://`, with a site name and printer events, and `web-escpos-printer`                                                                                                           | Done    |
 | Fuzzing       | proptest + `cargo fuzz`     | Protocol parser: properties on every build, two minutes of coverage-guided fuzzing in CI                                                                                                                           | Done    |
 | End to end    | `tauri-driver` (WebDriver)  | Settings window and permission prompt (Windows and Linux; macOS has no WebDriver support)                                                                                                                          | M3      |
-| Manual        | Test page + real printers   | Printing on a 58 mm clone, an 80 mm printer, a network printer and a Bluetooth printer (Windows and Linux)                                                                                                         | Release |
+| Manual        | Test page + real printers   | Printing on a 58 mm clone, an 80 mm printer, a network printer and a Bluetooth printer                                                                                                                             | Release |
 | Emulated      | `npm run fake-printer`      | A network printer that shows each job as a ticket preview and answers status requests                                                                                                                              | Done    |
 
 CI runs every automated level on Windows, macOS and Linux.
@@ -439,8 +451,8 @@ printers installed in the operating system or reachable on the network (TCP 9100
 
 ### After 1.0
 
-Direct USB and serial transports, BLE on Linux, Bluetooth on macOS, LAN mode with device pairing,
-status read from the printer itself (paper out, cover open) where the system reports none.
+Direct USB and serial transports, LAN mode with device pairing, status read from the printer itself
+(paper out, cover open) where the system reports none.
 
 ## Versioning
 

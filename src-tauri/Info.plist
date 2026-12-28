@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Merged by Tauri into the app's own. Translated in `macos/*.lproj/InfoPlist.strings`. -->
+<plist version="1.0">
+  <dict>
+    <!-- macOS shows it when it asks the user, and closes an app that uses Bluetooth without it. -->
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>NanoPrint uses Bluetooth to print to the Bluetooth printers you add.</string>
+  </dict>
+</plist>

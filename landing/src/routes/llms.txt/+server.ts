@@ -22,8 +22,8 @@ qz-tray.js uses) and asks the user before any website may print. It never stores
 - Platforms: ${en.home.downloads.windows.requirements}; ${en.home.downloads.mac.requirements}; Linux ${en.home.downloads.linux.requirements}; Linux ${en.home.downloads.linux.arm.title}.
 - Printers: ESC/POS thermal receipt printers (58 and 80 mm) installed in the operating system, or
   network printers the user adds in NanoPrint by IP address and port (raw TCP, usually 9100), or
-  Bluetooth printers the user adds in NanoPrint (from version 0.8.0): classic Bluetooth (SPP) on
-  Windows and Linux, Bluetooth Low Energy on Windows only, neither on macOS yet.
+  Bluetooth printers the user adds in NanoPrint (from version 0.8.0): classic Bluetooth (SPP) or
+  Bluetooth Low Energy, not yet tried with a real printer on Linux and macOS.
 - Compatible client libraries: qz-tray (2.2 or later), @point-of-sale/receipt-printer-encoder, web-escpos-printer.
 - Not supported: QZ Tray's file, serial, USB, HID, pixel, HTML and PDF printing calls.
 

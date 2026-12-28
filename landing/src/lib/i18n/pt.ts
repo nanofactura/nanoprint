@@ -111,7 +111,7 @@ await qz.print(config, [{ type: 'raw', format: 'command', flavor: 'base64', data
     },
     printers: {
       title: 'Impressoras compatíveis',
-      text: 'Impressoras térmicas de cupom e de cozinha que entendem ESC/POS, de 58 ou 80 mm, conectadas por USB, pela rede ou, no Windows e no Linux, por Bluetooth. ESC/POS é a linguagem da maioria das impressoras de cupom.',
+      text: 'Impressoras térmicas de cupom e de cozinha que entendem ESC/POS, de 58 ou 80 mm, conectadas por USB, pela rede ou por Bluetooth. ESC/POS é a linguagem da maioria das impressoras de cupom.',
       driversTitle: 'Preciso de um driver?',
       drivers: [
         {
@@ -132,7 +132,7 @@ await qz.print(config, [{ type: 'raw', format: 'command', flavor: 'base64', data
         },
         {
           os: 'Impressora Bluetooth',
-          text: 'No Windows e no Linux, não precisa de driver. Ligue a impressora e adicione-a na aba Impressoras do NanoPrint. Se ela não aparecer, faça antes o pareamento nas configurações de Bluetooth do sistema.',
+          text: 'Não precisa de driver. Ligue a impressora e adicione-a na aba Impressoras do NanoPrint. Se ela não aparecer, faça antes o pareamento nas configurações de Bluetooth do sistema.',
         },
       ],
       note: 'O NanoPrint não instala drivers, por isso não precisa de permissões de administrador. Impressoras virtuais (PDF, XPS, fax) não são oferecidas aos sites.',
@@ -220,7 +220,7 @@ await qz.print(config, [{ type: 'raw', format: 'command', flavor: 'base64', data
         },
         {
           q: 'Quais impressoras funcionam?',
-          a: 'Impressoras térmicas ESC/POS de cupom e de cozinha, de 58 ou 80 mm, conectadas por USB, pela rede ou, no Windows e no Linux, por Bluetooth: instaladas no sistema ou, no caso das impressoras de rede e Bluetooth, adicionadas no NanoPrint. O painel do NanoPrint imprime uma página de teste e define quais impressoras os sites podem ver.',
+          a: 'Impressoras térmicas ESC/POS de cupom e de cozinha, de 58 ou 80 mm, conectadas por USB, pela rede ou por Bluetooth: instaladas no sistema ou, no caso das impressoras de rede e Bluetooth, adicionadas no NanoPrint. O painel do NanoPrint imprime uma página de teste e define quais impressoras os sites podem ver.',
         },
         {
           q: 'Preciso de um driver especial?',
@@ -228,7 +228,7 @@ await qz.print(config, [{ type: 'raw', format: 'command', flavor: 'base64', data
         },
         {
           q: 'Funciona com impressoras Bluetooth?',
-          a: 'Sim, desde a versão 0.8.0, no Windows e no Linux. Ligue a impressora, desconecte-a de qualquer celular e adicione-a na aba Impressoras do NanoPrint. Se ela não aparecer, faça antes o pareamento nas configurações de Bluetooth do sistema. As que têm apenas Bluetooth Low Energy (BLE) por enquanto funcionam somente no Windows. No macOS ainda não está disponível.',
+          a: 'Sim, desde a versão 0.8.0. Ligue a impressora, desconecte-a de qualquer celular e adicione-a na aba Impressoras do NanoPrint. Se ela não aparecer, faça antes o pareamento nas configurações de Bluetooth do sistema. No Mac, aceite quando o macOS perguntar se o NanoPrint pode usar o Bluetooth. É um recurso novo, que no Linux e no macOS ainda não testamos com uma impressora real: se a sua não imprimir, conte para nós no GitHub.',
         },
         {
           q: 'Uma página da web pode imprimir sem eu perceber?',

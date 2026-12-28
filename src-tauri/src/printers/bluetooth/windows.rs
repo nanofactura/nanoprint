@@ -1,6 +1,8 @@
 //! Classic Bluetooth through Winsock (`AF_BTH`), which needs no COM port.
 #![allow(unsafe_code)]
 
+mod low_energy;
+
 use std::{
     io,
     mem::MaybeUninit,
@@ -31,7 +33,7 @@ use windows_sys::{
 
 use super::{
     Address, BluetoothPrinter, CLOSE_DELAY, Device, Error, Kind, SEND_BUFFER, Turn, WRITE_TIMEOUT,
-    is_printer, low_energy, merge,
+    is_printer, merge,
 };
 use crate::printers::windows::wide_to_string;
 
@@ -53,8 +55,8 @@ pub async fn devices() -> Result<Vec<Device>, Error> {
     both(classic.flatten(), low_energy)
 }
 
-/// All the devices. Not finding those of one kind does not hide the others: older Bluetooth adapters
-/// only have the classic one, and most printers with Low Energy need nothing of it.
+/// All the devices. Not finding those of one kind does not hide the others: older Bluetooth
+/// adapters only have the classic one, and most printers with Low Energy need nothing of it.
 fn both(
     classic: Result<Vec<Device>, Error>,
     low_energy: Result<Vec<Device>, Error>,
@@ -276,7 +278,7 @@ impl Found {
         // SAFETY: the address is not null and has the size of a SOCKADDR_BTH, which is packed.
         let remote = unsafe { ptr::read_unaligned(remote.lpSockaddr.cast::<SOCKADDR_BTH>()) };
         let [_, _, address @ ..] = remote.btAddr.to_be_bytes();
-        let address = Address(address);
+        let address = Address::Device(address);
         // SAFETY: null or a pointer into the buffer. The class travels in the GUID's first field.
         let class = unsafe { result.lpServiceClassId.as_ref() }.map_or(0, |class| class.data1);
         // SAFETY: null or a NUL-terminated string in the buffer.
@@ -303,7 +305,7 @@ mod tests {
 
     use super::*;
 
-    const ADDRESS: Address = Address([0x00, 0x11, 0x22, 0xaa, 0xbb, 0xcc]);
+    const ADDRESS: Address = Address::Device([0x00, 0x11, 0x22, 0xaa, 0xbb, 0xcc]);
 
     /// What the lookup would say of a device at [`ADDRESS`].
     fn found(name: &str, class: u32, flags: u32) -> Option<Device> {

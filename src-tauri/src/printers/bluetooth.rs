@@ -1,24 +1,21 @@
 //! Bluetooth printers the user adds. The bytes go to the printer as they are, with no queue, driver
-//! or COM port in between: over the Serial Port Profile (RFCOMM) to classic Bluetooth printers, or,
-//! on Windows, to those with Bluetooth Low Energy ([`low_energy`]). Classic ones have to be paired
-//! first, in the system's settings. Web pages only see the printer's name.
-
-// Where Bluetooth is not supported, nothing makes a `Device` or waits for a printer.
-#![cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+//! or serial port in between: over the Serial Port Profile (RFCOMM) to classic Bluetooth printers,
+//! or to those with Bluetooth Low Energy ([`low_energy`]). Classic ones have to be paired first, in
+//! the system's settings. Web pages only see the printer's name.
 
 #[cfg(target_os = "linux")]
 mod linux;
-#[cfg(windows)]
 mod low_energy;
-#[cfg(not(any(windows, target_os = "linux")))]
-mod unsupported;
+#[cfg(target_os = "macos")]
+mod macos;
+mod uuid;
 #[cfg(windows)]
 mod windows;
 
 #[cfg(target_os = "linux")]
 use linux as system;
-#[cfg(not(any(windows, target_os = "linux")))]
-use unsupported as system;
+#[cfg(target_os = "macos")]
+use macos as system;
 #[cfg(windows)]
 use windows as system;
 
@@ -29,8 +26,8 @@ use serde::{Deserialize, Serialize};
 use super::{Turn, check_name};
 use crate::server::Printer;
 
-/// How long a classic printer may take to take in a whole job (a slow printer with a small buffer reads
-/// as it prints, and one without paper may stop reading).
+/// How long a classic printer may take to take in a whole job (a slow printer with a small buffer
+/// reads as it prints, and one without paper may stop reading).
 const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long the connection stays open once the job is sent. The Bluetooth module of many printers
 /// hands the data over to the printer as it goes, and drops what is left when the connection ends:
@@ -38,20 +35,30 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 const CLOSE_DELAY: Duration = Duration::from_secs(2);
 /// How many bytes of a job may wait in the system for a classic printer to take them. Systems hold
 /// tens of KB, so [`CLOSE_DELAY`] would start, and end, long before the printer got them all.
+#[cfg(any(windows, target_os = "linux"))]
 const SEND_BUFFER: usize = 2048;
 
-/// The address that identifies a Bluetooth device, written `00:11:22:AA:BB:CC`.
+/// What identifies a Bluetooth device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
-pub struct Address([u8; 6]);
+pub enum Address {
+    /// Its address, written `00:11:22:AA:BB:CC`.
+    Device([u8; 6]),
+    /// What macOS calls a device with Bluetooth Low Energy, whose address it keeps to itself: a
+    /// UUID that only means something on the same Mac.
+    Identifier(u128),
+}
 
 #[cfg(windows)]
 impl Address {
-    /// As Windows takes it.
+    /// As Windows takes it. No device has the address 0.
     fn number(self) -> u64 {
-        self.0
-            .iter()
-            .fold(0, |number, byte| number << 8 | u64::from(*byte))
+        match self {
+            Self::Device(address) => address
+                .iter()
+                .fold(0, |number, byte| number << 8 | u64::from(*byte)),
+            Self::Identifier(_) => 0,
+        }
     }
 }
 
@@ -61,7 +68,7 @@ impl Address {
 pub enum Kind {
     #[default]
     Classic,
-    /// Bluetooth Low Energy, with an address of its manufacturer.
+    /// Bluetooth Low Energy, with an address of its manufacturer. On macOS, with any.
     LowEnergy,
     /// Bluetooth Low Energy, with an address the device made up. Connecting needs to know which.
     LowEnergyRandom,
@@ -73,6 +80,9 @@ impl FromStr for Address {
     type Err = Invalid;
 
     fn from_str(text: &str) -> Result<Self, Invalid> {
+        if let Some(identifier) = uuid::parse(text) {
+            return Ok(Self::Identifier(identifier));
+        }
         let mut bytes = [0; 6];
         // Checked first: `from_str_radix` also takes a sign.
         if text.len() != 17 || !text.bytes().all(|b| b.is_ascii_hexdigit() || b == b':') {
@@ -86,7 +96,7 @@ impl FromStr for Address {
                 .and_then(|part| u8::from_str_radix(part, 16).ok())
                 .ok_or(Invalid::Address)?;
         }
-        Ok(Self(bytes))
+        Ok(Self::Device(bytes))
     }
 }
 
@@ -106,11 +116,16 @@ impl From<Address> for String {
 
 impl fmt::Display for Address {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (index, byte) in self.0.iter().enumerate() {
-            let separator = if index == 0 { "" } else { ":" };
-            write!(f, "{separator}{byte:02X}")?;
+        match self {
+            Self::Device(address) => {
+                for (index, byte) in address.iter().enumerate() {
+                    let separator = if index == 0 { "" } else { ":" };
+                    write!(f, "{separator}{byte:02X}")?;
+                }
+                Ok(())
+            }
+            Self::Identifier(identifier) => f.write_str(&uuid::text(*identifier).to_uppercase()),
         }
-        Ok(())
     }
 }
 
@@ -163,12 +178,12 @@ pub fn check(name: &str, address: &str, kind: Kind) -> Result<BluetoothPrinter, 
     })
 }
 
-/// A device paired with this computer or nearby, as the Printers tab lists it. Mirrors `BluetoothDevice` in
-/// `src/lib/agent.ts`.
+/// A device paired with this computer or nearby, as the Printers tab lists it. Mirrors
+/// `BluetoothDevice` in `src/lib/agent.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Device {
-    /// Empty when it does not say its name. Its address never takes the place of the name, which web
-    /// pages see once the device is added as a printer.
+    /// Empty when it does not say its name. Its address never takes the place of the name, which
+    /// web pages see once the device is added as a printer.
     pub name: String,
     pub address: Address,
     pub kind: Kind,
@@ -190,16 +205,19 @@ fn is_printer(class: u32) -> bool {
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// The computer has no Bluetooth, it is off, or NanoPrint does not support it on this system.
+    /// The computer has no Bluetooth, or it is off.
     #[error("Bluetooth is not available")]
     Unavailable,
+    /// The user does not let NanoPrint use Bluetooth, which macOS asks.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[error("NanoPrint may not use Bluetooth")]
+    Denied,
     #[error("{0}")]
     System(String),
 }
 
 /// Adds `more` to `devices`. A device that is in both stays as it was, unless only the new entry
 /// says that it is, or may be, a printer.
-#[cfg(any(windows, test))]
 fn merge(mut devices: Vec<Device>, more: Vec<Device>) -> Vec<Device> {
     for device in more {
         match devices
@@ -219,8 +237,7 @@ fn merge(mut devices: Vec<Device>, more: Vec<Device>) -> Vec<Device> {
 }
 
 /// The devices a printer can be added from, those that say they are printers first: the ones paired
-/// with this computer and, on Windows, those with Bluetooth Low Energy nearby, which takes some
-/// seconds.
+/// with this computer and those with Bluetooth Low Energy nearby, which takes some seconds.
 pub async fn devices() -> Result<Vec<Device>, Error> {
     let mut devices = system::devices().await?;
     sort(&mut devices);
@@ -257,7 +274,7 @@ mod tests {
     fn device(name: &str, last: u8, kind: Kind, (printer, likely): (bool, bool)) -> Device {
         Device {
             name: name.into(),
-            address: Address([0, 0, 0, 0, 0, last]),
+            address: Address::Device([0, 0, 0, 0, 0, last]),
             kind,
             printer,
             likely,
@@ -280,6 +297,18 @@ mod tests {
         ] {
             assert_eq!(text.parse::<Address>(), Err(Invalid::Address), "{text}");
         }
+    }
+
+    /// macOS writes them in capitals.
+    #[test]
+    fn reads_and_writes_the_identifiers_of_macos() {
+        const TEXT: &str = "68753A44-4D6F-1226-9C60-0050E4C00067";
+        let address: Address = TEXT.parse().unwrap();
+        assert_eq!(
+            address,
+            Address::Identifier(0x6875_3a44_4d6f_1226_9c60_0050_e4c0_0067)
+        );
+        assert_eq!(address.to_string(), TEXT);
     }
 
     #[test]
