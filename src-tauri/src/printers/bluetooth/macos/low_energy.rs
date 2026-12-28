@@ -210,17 +210,16 @@ fn announcement(device: &CBPeripheral, said: &NSDictionary<NSString, AnyObject>)
     let services = said
         .objectForKey(services_key)
         .and_then(|services| services.downcast::<NSArray>().ok())
-        .map(|services| {
+        .map_or_default(|services| {
             services
                 .to_vec()
                 .into_iter()
                 .filter_map(|service| number(&*service.downcast::<CBUUID>().ok()?))
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     Announcement {
         identifier: identifier(device),
-        name: name.map(|name| name.to_string()).unwrap_or_default(),
+        name: name.map_or_default(|name| name.to_string()),
         services,
     }
 }
@@ -324,8 +323,7 @@ impl Objects {
         self.printer()
             // SAFETY: a plain property.
             .and_then(|printer| unsafe { printer.services() })
-            .map(|services| services.to_vec())
-            .unwrap_or_default()
+            .map_or_default(|services| services.to_vec())
     }
 
     /// Asks for the characteristics of each service, and returns how many answers will come.
@@ -385,8 +383,7 @@ impl Objects {
                 // SAFETY: a plain property.
                 let characteristics = unsafe { service.characteristics() };
                 characteristics
-                    .map(|characteristics| characteristics.to_vec())
-                    .unwrap_or_default()
+                    .map_or_default(|characteristics| characteristics.to_vec())
                     .into_iter()
                     .map(move |characteristic| (service.clone(), characteristic))
             })

@@ -58,8 +58,7 @@ fn paired() -> Vec<Device> {
         // SAFETY: called on the main thread.
         let paired = unsafe { IOBluetoothDevice::pairedDevices() };
         paired
-            .map(|paired| paired.to_vec())
-            .unwrap_or_default()
+            .map_or_default(|paired| paired.to_vec())
             .into_iter()
             .filter_map(|device| describe(&*device.downcast::<IOBluetoothDevice>().ok()?))
             .collect()
