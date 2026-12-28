@@ -22,10 +22,13 @@ const codes = [
   'update_not_ready',
   'port_invalid',
   'ports_equal',
-  'network_name_invalid',
+  'printer_name_invalid',
   'network_host_invalid',
   'network_port_invalid',
   'printer_name_taken',
+  'bluetooth_address_invalid',
+  'bluetooth_unavailable',
+  'bluetooth_failed',
   'unexpected',
 ] as const;
 type Code = (typeof codes)[number];

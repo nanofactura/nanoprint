@@ -3,10 +3,8 @@
 //! pages can only reach the addresses the user added.
 
 use std::{
-    collections::HashMap,
     io,
     net::{IpAddr, SocketAddr},
-    sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 
@@ -17,10 +15,9 @@ use tokio::{
     time::timeout,
 };
 
+use super::check_name;
 use crate::server::Printer;
 
-/// Longest printer name, in characters.
-const MAX_NAME: usize = 64;
 /// How long to wait for each address of the printer to accept the connection.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the printer may take to take in a whole job (a slow printer with a small buffer reads
@@ -76,7 +73,7 @@ pub enum Invalid {
 impl Invalid {
     pub fn code(self) -> &'static str {
         match self {
-            Self::Name => "network_name_invalid",
+            Self::Name => "printer_name_invalid",
             Self::Host => "network_host_invalid",
             Self::Port => "network_port_invalid",
         }
@@ -85,19 +82,12 @@ impl Invalid {
 
 /// The printer to add, with its name trimmed and its host normalized.
 pub fn check(name: &str, host: &str, port: u16) -> Result<NetworkPrinter, Invalid> {
-    let name = name.trim();
-    if name.is_empty() || name.chars().count() > MAX_NAME || name.chars().any(char::is_control) {
-        return Err(Invalid::Name);
-    }
+    let name = check_name(name).ok_or(Invalid::Name)?;
     let host = normalize_host(host).ok_or(Invalid::Host)?;
     if port == 0 {
         return Err(Invalid::Port);
     }
-    Ok(NetworkPrinter {
-        name: name.to_owned(),
-        host,
-        port,
-    })
+    Ok(NetworkPrinter { name, host, port })
 }
 
 /// An IP address in its canonical form (an IPv6 one may come in brackets), or a host name in
@@ -124,29 +114,9 @@ fn normalize_host(host: &str) -> Option<String> {
     (name.len() <= 253 && name.split('.').all(valid_label)).then(|| name.to_ascii_lowercase())
 }
 
-/// One connection at a time per printer: most network printers take a single client, and two jobs
-/// at once would mix on paper or fail. Jobs to different printers do not wait for each other.
-#[derive(Default)]
-pub struct Links(Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>);
-
-impl Links {
-    /// Sends `data` to `printer` as one job, waiting for any job already going to it.
-    pub async fn send(&self, printer: &NetworkPrinter, data: &[u8]) -> io::Result<()> {
-        let address = printer.address();
-        let link = Arc::clone(
-            self.0
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .entry(address)
-                .or_default(),
-        );
-        let _turn = link.lock().await;
-        send(&printer.host, printer.port, data).await
-    }
-}
-
-async fn send(host: &str, port: u16, data: &[u8]) -> io::Result<()> {
-    let mut stream = connect(host, port).await?;
+/// Sends `data` to `printer` as one job, over a connection of its own.
+pub async fn send(printer: &NetworkPrinter, data: &[u8]) -> io::Result<()> {
+    let mut stream = connect(&printer.host, printer.port).await?;
     timeout(WRITE_TIMEOUT, async {
         stream.write_all(data).await?;
         stream.shutdown().await
@@ -221,12 +191,6 @@ mod tests {
     #[test]
     fn checks_name_and_port() {
         assert_eq!(check("  ", "10.0.0.2", 9100), Err(Invalid::Name));
-        assert_eq!(
-            check("POS\n", "10.0.0.2", 9100).map(|p| p.name),
-            Ok("POS".into())
-        );
-        assert_eq!(check("PO\u{1b}S", "10.0.0.2", 9100), Err(Invalid::Name));
-        assert_eq!(check(&"x".repeat(65), "10.0.0.2", 9100), Err(Invalid::Name));
         assert_eq!(check("POS", "10.0.0.2", 0), Err(Invalid::Port));
     }
 
@@ -250,10 +214,7 @@ mod tests {
             data
         });
         let printer = check("Test", "127.0.0.1", port).unwrap();
-        Links::default()
-            .send(&printer, b"\x1b@ticket")
-            .await
-            .unwrap();
+        send(&printer, b"\x1b@ticket").await.unwrap();
         assert_eq!(received.await.unwrap(), b"\x1b@ticket");
     }
 
@@ -263,6 +224,6 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         drop(listener);
         let printer = check("Off", "127.0.0.1", port).unwrap();
-        assert!(Links::default().send(&printer, b"x").await.is_err());
+        assert!(send(&printer, b"x").await.is_err());
     }
 }

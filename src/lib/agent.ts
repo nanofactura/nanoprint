@@ -61,7 +61,10 @@ export interface HistoryEntry {
 export interface PrinterView {
   name: string;
   driver: string | null;
-  /** The port or device the printer is connected to, when the system says. */
+  /**
+   * The port or device the printer is connected to, when the system says. For a printer the user
+   * added, its address: `host:port`, or the Bluetooth one.
+   */
   connection: string | null;
   default: boolean;
   /** Whether web pages may see it and print to it. */
@@ -71,8 +74,18 @@ export interface PrinterView {
    * Desktop printer with Easy Print. Not offered to sites by default, and no test page.
    */
   limitation: 'virtual' | 'easyPrint' | null;
-  /** Added by the user by address (`connection` is `host:port`), rather than by the system. */
-  network: boolean;
+  /** How NanoPrint reaches a printer the user added; `null` for those the system reports. */
+  added: 'network' | 'bluetooth' | null;
+}
+
+/** Mirrors `Device` in `src-tauri/src/printers/bluetooth.rs`. */
+export interface BluetoothDevice {
+  name: string;
+  address: string;
+  /** How to connect to it; `addBluetoothPrinter` takes it back as it is. */
+  kind: 'classic' | 'lowEnergy' | 'lowEnergyRandom';
+  /** Whether it says it is a printer. Some printers do not. */
+  printer: boolean;
 }
 
 /** Mirrors `Status` in `src-tauri/src/updates.rs`. Times are Unix seconds. */
@@ -151,8 +164,8 @@ export function listHistory(
 }
 
 /**
- * The system's printers, then the network printers the user added. `refresh` asks the system
- * again instead of reusing the recent list.
+ * The system's printers, then those the user added. `refresh` asks the system again instead of
+ * reusing the recent list.
  */
 export function listPrinters(refresh: boolean): Promise<PrinterView[]> {
   return invoke<PrinterView[]>('list_printers', { refresh });
@@ -168,8 +181,23 @@ export function addNetworkPrinter(name: string, host: string, port: number): Pro
   return invoke('add_network_printer', { name, host, port });
 }
 
-export function removeNetworkPrinter(name: string): Promise<void> {
-  return invoke('remove_network_printer', { name });
+/**
+ * The devices paired with this computer and, on Windows, those with Bluetooth Low Energy nearby,
+ * which takes about five seconds. Those that say they are printers come first.
+ */
+export function listBluetoothDevices(): Promise<BluetoothDevice[]> {
+  return invoke<BluetoothDevice[]>('list_bluetooth_devices');
+}
+
+/** Adds a device of `listBluetoothDevices` as a printer called `name`. */
+export function addBluetoothPrinter(name: string, device: BluetoothDevice): Promise<void> {
+  const { address, kind } = device;
+  return invoke('add_bluetooth_printer', { name, address, kind });
+}
+
+/** Removes a printer the user added. */
+export function removePrinter(name: string): Promise<void> {
+  return invoke('remove_printer', { name });
 }
 
 /** Prints NanoPrint's ESC/POS test page, recorded in the history. */

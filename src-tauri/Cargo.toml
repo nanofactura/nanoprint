@@ -55,12 +55,25 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["h
 url = "2.5"
 
 [target.'cfg(windows)'.dependencies]
+# Bluetooth sockets; already used by tokio.
+socket2 = "0.6"
+# Bluetooth Low Energy, which only WinRT offers; already used by Tauri.
+windows = { version = "0.62", features = [
+  "Devices_Bluetooth_Advertisement",
+  "Devices_Bluetooth_GenericAttributeProfile",
+  "Devices_Enumeration",
+  "Foundation_Collections",
+  "Storage_Streams",
+] }
 windows-native-keyring-store = { version = "1.1", default-features = false }
 windows-sys = { version = "0.101", features = [
+  "Win32_Devices_Bluetooth",
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
   "Win32_Graphics_Printing",
+  "Win32_Networking_WinSock",
   "Win32_Security",
+  "Win32_System_Com",
   "Win32_System_Threading",
 ] }
 
@@ -70,11 +83,14 @@ apple-native-keyring-store = { version = "1", features = ["keychain"] }
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 zbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# BlueZ (Bluetooth) and, on arm64, the tray host; already used by the credential store.
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+
 [target.'cfg(all(target_os = "linux", target_arch = "aarch64"))'.dependencies]
 # Match Tauri's tray-icon version; native SNI sends pixels instead of absolute icon filenames.
 tray-icon = { version = "0.25", default-features = false, features = ["ksni"] }
-zbus = { version = "5", default-features = false, features = ["tokio"] }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["macros", "process", "rt-multi-thread"] }
+tokio = { version = "1", features = ["macros", "process", "rt-multi-thread", "test-util"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake"] }

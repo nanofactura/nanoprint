@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-add-bluetooth-printer"
+description = "Enables the add_bluetooth_printer command without any pre-configured scope."
+commands.allow = ["add_bluetooth_printer"]
+
+[[permission]]
+identifier = "deny-add-bluetooth-printer"
+description = "Denies the add_bluetooth_printer command without any pre-configured scope."
+commands.deny = ["add_bluetooth_printer"]

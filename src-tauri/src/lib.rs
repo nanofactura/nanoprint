@@ -14,6 +14,9 @@ mod server;
 mod servers;
 mod settings;
 mod store;
+#[cfg(test)]
+#[cfg(target_os = "linux")]
+mod test_bus;
 mod tls;
 mod tray;
 mod trust;
@@ -35,7 +38,7 @@ use crate::{
     agent::{AppAgent, PrinterCache},
     onboarding::Onboarding,
     permissions::Permissions,
-    printers::network,
+    printers::Links,
     settings::SettingsStore,
     store::Store,
 };
@@ -86,7 +89,9 @@ pub fn run() {
             printer_panel::set_printer_shared,
             printer_panel::print_test_page,
             printer_panel::add_network_printer,
-            printer_panel::remove_network_printer,
+            printer_panel::list_bluetooth_devices,
+            printer_panel::add_bluetooth_printer,
+            printer_panel::remove_printer,
             onboarding::get_onboarding_reason,
             updates::get_update_status,
             updates::check_for_updates,
@@ -158,7 +163,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // Shared by the print servers and the Printers tab.
     let printers = Arc::new(PrinterCache::default());
     app.manage(Arc::clone(&printers));
-    app.manage(Arc::new(network::Links::default()));
+    app.manage(Arc::new(Links::default()));
     let agent = Arc::new(AppAgent::new(
         Arc::clone(&store),
         permissions,

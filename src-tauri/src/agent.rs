@@ -17,8 +17,9 @@ use crate::{
     onboarding,
     permissions::Permissions,
     printers::{
-        self,
-        network::{Links, NetworkPrinter},
+        self, Links,
+        bluetooth::{self, BluetoothPrinter},
+        network::{self, NetworkPrinter},
     },
     protocol::{PrintRequest, PrinterTarget},
     server::{Agent, Listener, Printer, PrinterDetails, Rejection},
@@ -240,8 +241,8 @@ impl Agent for AppAgent {
                             monitor.printed(&origin, &printer.name, *job, &job_name);
                         }
                         (Destination::System(_), None) => {}
-                        (Destination::Network(printer), _) => {
-                            monitor.sent(&origin, &printer.name, &job_name);
+                        (added, _) => {
+                            monitor.sent(&origin, &added.printer().name, &job_name);
                         }
                     }
                 }
@@ -436,8 +437,8 @@ impl Failure {
     }
 }
 
-/// Sends the job to the printer queue, or straight to a network printer. Returns where it went,
-/// and its id in the system's queue.
+/// Sends the job to the printer queue, or straight to a printer the user added. Returns where it
+/// went, and its id in the system's queue.
 async fn deliver(
     cache: &PrinterCache,
     links: &Links,
@@ -486,6 +487,8 @@ pub enum Destination {
     System(Printer),
     /// Added by the user: jobs go over the network to its address.
     Network(NetworkPrinter),
+    /// Added by the user: jobs go over Bluetooth to its address.
+    Bluetooth(BluetoothPrinter),
 }
 
 impl Destination {
@@ -493,39 +496,45 @@ impl Destination {
         match self {
             Self::System(printer) => printer.clone(),
             Self::Network(printer) => printer.printer(),
+            Self::Bluetooth(printer) => printer.printer(),
         }
     }
 }
 
-/// The printers the system reports, then the network printers the user added. A system printer
-/// with the name of an added one is left out, so every name leads to one printer.
+/// The printers the user added in NanoPrint.
+pub fn added_printers(settings: &Settings) -> impl Iterator<Item = Destination> {
+    let network = settings.network_printers.iter().cloned();
+    let bluetooth = settings.bluetooth_printers.iter().cloned();
+    network
+        .map(Destination::Network)
+        .chain(bluetooth.map(Destination::Bluetooth))
+}
+
+/// The printers the system reports, then those the user added. A system printer with the name of
+/// an added one is left out, so every name leads to one printer.
 pub async fn all_printers(
     cache: &PrinterCache,
     settings: &Settings,
 ) -> Result<Vec<Destination>, String> {
-    let added = &settings.network_printers;
-    Ok(cache
-        .list(false)
-        .await?
+    let mut printers = cache.list(false).await?;
+    printers.retain(|printer| {
+        added_printers(settings).all(|added| added.printer().name != printer.name)
+    });
+    Ok(printers
         .into_iter()
-        .filter(|printer| added.iter().all(|known| known.name != printer.name))
         .map(Destination::System)
-        .chain(added.iter().cloned().map(Destination::Network))
+        .chain(added_printers(settings))
         .collect())
 }
 
-/// The printer named exactly `name`: a network printer the user added, or one the system reports.
+/// The printer named exactly `name`: one the user added, or one the system reports.
 pub async fn find_printer(
     cache: &PrinterCache,
     settings: &Settings,
     name: &str,
 ) -> Result<Option<Destination>, String> {
-    if let Some(printer) = settings
-        .network_printers
-        .iter()
-        .find(|printer| printer.name == name)
-    {
-        return Ok(Some(Destination::Network(printer.clone())));
+    if let Some(added) = added_printers(settings).find(|added| added.printer().name == name) {
+        return Ok(Some(added));
     }
     Ok(cache.find(name).await?.map(Destination::System))
 }
@@ -539,11 +548,20 @@ pub async fn send(
     data: Vec<u8>,
 ) -> Result<Option<u32>, String> {
     match destination {
-        Destination::Network(printer) => links
-            .send(&printer, &data)
-            .await
-            .map(|()| None)
-            .map_err(|error| format!("{}: {error}", printer.address())),
+        Destination::Network(printer) => {
+            let _turn = links.turn(printer.address()).await;
+            network::send(&printer, &data)
+                .await
+                .map(|()| None)
+                .map_err(|error| format!("{}: {error}", printer.address()))
+        }
+        Destination::Bluetooth(printer) => {
+            let _turn = links.turn(printer.address.to_string()).await;
+            bluetooth::send(&printer, data)
+                .await
+                .map(|()| None)
+                .map_err(|error| error.to_string())
+        }
         Destination::System(printer) => tauri::async_runtime::spawn_blocking(move || {
             printers::print_raw(&printer.name, &job_name, &data)
         })
@@ -607,7 +625,6 @@ mod tests {
     use tokio::{io::AsyncReadExt, net::TcpListener, task::JoinHandle};
 
     use super::*;
-    use crate::printers::network;
 
     /// A network printer on this computer that hands back the bytes of the first job it gets.
     async fn fake_printer() -> (u16, JoinHandle<Vec<u8>>) {
@@ -691,6 +708,34 @@ mod tests {
             port,
         };
         let failure = deliver_to(&settings, target).await.err().unwrap();
+        assert_eq!(failure.history, "printer_hidden");
+    }
+
+    #[tokio::test]
+    async fn lists_added_printers_by_name() {
+        let mut settings = added("Kitchen", 9100);
+        let delivery =
+            bluetooth::check("Delivery", "00:11:22:AA:BB:CC", bluetooth::Kind::Classic).unwrap();
+        settings.bluetooth_printers.push(delivery);
+        let names: Vec<_> = added_printers(&settings)
+            .map(|added| added.printer().name)
+            .collect();
+        assert_eq!(names, ["Kitchen", "Delivery"]);
+        let found = find_printer(&PrinterCache::default(), &settings, "Delivery").await;
+        assert!(matches!(found, Ok(Some(Destination::Bluetooth(_)))));
+    }
+
+    #[tokio::test]
+    async fn refuses_a_bluetooth_printer_kept_from_sites() {
+        let mut settings = Settings::default();
+        let delivery =
+            bluetooth::check("Delivery", "00:11:22:AA:BB:CC", bluetooth::Kind::Classic).unwrap();
+        settings.bluetooth_printers.push(delivery);
+        settings.shared_printers.insert("Delivery".into(), false);
+        let failure = deliver_to(&settings, PrinterTarget::Name("Delivery".into()))
+            .await
+            .err()
+            .unwrap();
         assert_eq!(failure.history, "printer_hidden");
     }
 

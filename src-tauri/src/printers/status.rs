@@ -77,8 +77,8 @@ pub fn left_queue(last: &[Status], canceled: bool) -> Status {
     }
 }
 
-/// A job sent straight to a network printer, which took all of its bytes.
-pub fn sent_to_network_printer() -> Status {
+/// A job sent straight to a printer the user added, which took all of its bytes.
+pub fn sent_to_added_printer() -> Status {
     job_status("COMPLETE", Code::Keyword("sent".into()))
 }
 

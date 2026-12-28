@@ -1,6 +1,8 @@
 //! Printers installed in the operating system, printed to in raw mode (the bytes reach the printer
-//! untouched by the driver), and network printers the user adds by address ([`network`]).
+//! untouched by the driver), and printers the user adds in NanoPrint: over the network
+//! ([`network`]) or Bluetooth ([`bluetooth`]).
 
+pub mod bluetooth;
 #[cfg(not(windows))]
 mod cups;
 pub mod network;
@@ -13,9 +15,18 @@ pub use cups::{POLL_IDLE, POLL_WITH_JOBS, Waker, Watch, cancel, list, print_raw,
 #[cfg(windows)]
 pub use windows::{POLL_IDLE, POLL_WITH_JOBS, Waker, Watch, cancel, list, print_raw, waiting_jobs};
 
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, PoisonError},
+};
+
 use serde::Serialize;
+use tokio::sync::OwnedMutexGuard;
 
 use crate::server::Printer;
+
+/// Longest name of a printer the user adds, in characters.
+const MAX_NAME: usize = 64;
 
 /// Windows ports of printers that save a file or send a fax instead of printing.
 const VIRTUAL_PORTS: [&str; 5] = ["PORTPROMPT:", "FILE:", "NUL:", "SHRFAX:", "XPSPort:"];
@@ -61,6 +72,34 @@ pub fn limitation(printer: &Printer) -> Option<Limitation> {
     }
 }
 
+/// The name for a printer the user adds, trimmed, or `None` if it cannot be used.
+fn check_name(name: &str) -> Option<String> {
+    let name = name.trim();
+    let valid =
+        !name.is_empty() && name.chars().count() <= MAX_NAME && !name.chars().any(char::is_control);
+    valid.then(|| name.to_owned())
+}
+
+/// One connection at a time per printer the user added: most take a single one, and two jobs at
+/// once would mix on paper or fail. Jobs to different printers do not wait for each other.
+#[derive(Default)]
+pub struct Links(Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>);
+
+impl Links {
+    /// Waits for the jobs already going to the printer at `address`. The next one waits until the
+    /// guard is dropped.
+    pub async fn turn(&self, address: String) -> OwnedMutexGuard<()> {
+        let link = Arc::clone(
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(address)
+                .or_default(),
+        );
+        link.lock_owned().await
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("{operation} failed: {source}")]
@@ -83,6 +122,27 @@ mod tests {
             connection: port.map(str::to_owned),
             default: false,
         }
+    }
+
+    #[test]
+    fn checks_the_names_of_added_printers() {
+        assert_eq!(check_name(" POS\n").as_deref(), Some("POS"));
+        assert_eq!(check_name("  "), None);
+        assert_eq!(check_name("PO\u{1b}S"), None);
+        assert!(check_name(&"ñ".repeat(64)).is_some());
+        assert_eq!(check_name(&"x".repeat(65)), None);
+    }
+
+    #[tokio::test]
+    async fn sends_one_job_at_a_time_to_each_printer() {
+        let links = Links::default();
+        let first = links.turn("a".into()).await;
+        // Another printer does not wait.
+        drop(links.turn("b".into()).await);
+        let mut second = std::pin::pin!(links.turn("a".into()));
+        assert!(futures_util::poll!(second.as_mut()).is_pending());
+        drop(first);
+        second.await;
     }
 
     #[test]

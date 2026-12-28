@@ -1,5 +1,4 @@
-//! The Windows print spooler (winspool). This module holds the only `unsafe` FFI calls; each one
-//! documents why it is sound.
+//! The Windows print spooler (winspool). Each `unsafe` FFI call documents why it is sound.
 #![allow(unsafe_code)]
 
 use std::{
@@ -619,7 +618,7 @@ fn to_wide(text: &str) -> Vec<u16> {
 /// # Safety
 ///
 /// `text` must be null or point to a NUL-terminated UTF-16 string.
-unsafe fn wide_to_string(text: *mut u16) -> Option<String> {
+pub(super) unsafe fn wide_to_string(text: *mut u16) -> Option<String> {
     if text.is_null() {
         return None;
     }

@@ -71,7 +71,7 @@ pub struct Printer {
 pub struct PrinterDetails {
     #[serde(flatten)]
     pub printer: Printer,
-    /// Jobs waiting in the system's queue, sent by any program. `None` for network printers, and
+    /// Jobs waiting in the system's queue, sent by any program. `None` for added printers, and
     /// when the system did not answer in time.
     pub jobs: Option<usize>,
 }

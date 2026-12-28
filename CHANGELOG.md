@@ -7,6 +7,13 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Bluetooth printers, on Windows and Linux. Add them in the Printers tab, with no driver and no COM
+  port; pages see them by their name, like any other printer. Classic Bluetooth printers (SPP) are
+  paired in the system's settings first. On Windows, NanoPrint also finds and prints to nearby
+  printers with Bluetooth Low Energy, which need no pairing.
+
 ## [0.7.0] - 2026-12-22
 
 ### Added

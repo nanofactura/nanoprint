@@ -35,7 +35,7 @@ pub struct Monitor(Arc<Mutex<State>>);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listened {
     pub name: String,
-    /// Printed to through the system's queue, which can be watched; else a network printer.
+    /// Printed to through the system's queue, which can be watched; else a printer the user added.
     pub system: bool,
 }
 
@@ -139,9 +139,9 @@ impl Monitor {
         waker.wake();
     }
 
-    /// A job `origin` sent straight to a network printer, which took every byte.
+    /// A job `origin` sent straight to a printer the user added, which took every byte.
     pub fn sent(&self, origin: &str, printer: &str, job_name: &str) {
-        let event = job_event(printer, None, job_name, &status::sent_to_network_printer());
+        let event = job_event(printer, None, job_name, &status::sent_to_added_printer());
         lock(&self.0).send(printer, Some(origin), &[event]);
     }
 
@@ -528,7 +528,7 @@ fn printer_event(printer: &str, status: &Status) -> Value {
     })
 }
 
-/// A job's event. Jobs sent to network printers have no id.
+/// A job's event. Jobs sent to printers the user added have no id.
 fn job_event(printer: &str, id: Option<u32>, job_name: &str, status: &Status) -> Value {
     let message = match id {
         Some(id) => format!("{printer}, job {id}: {}", status.text),

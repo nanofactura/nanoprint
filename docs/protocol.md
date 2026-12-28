@@ -79,9 +79,10 @@ Replies are `{ "uid": "…", "result": … }` or `{ "uid": "…", "error": "mess
 Every other call (files, serial, USB, HID, sockets, networking, `websocket.stop`…) returns an error
 naming the call. NanoPrint does not implement them.
 
-Printers are those the operating system reports, followed by the network printers the user added
-in the Printers tab (their `driver` is `null`, their `connection` is `host:port`, and they are
-never the default). Sites only get the printers offered to them: by default every printer except those that cannot
+Printers are those the operating system reports, followed by the network and Bluetooth printers the
+user added in the Printers tab (their `driver` is `null`, their `connection` is `host:port` or
+`Bluetooth`, and they are never the default). A Bluetooth printer's address is not told to pages.
+Sites only get the printers offered to them: by default every printer except those that cannot
 print raw data, namely virtual ones (PDF and XPS writers, fax, OneNote) and printers redirected by
 Remote Desktop through Easy Print, which drops raw data by design (Microsoft KB 2827141). The user
 changes this per printer in the Printers tab. A printer not offered is left out of every list above, as if it were not installed,
@@ -89,15 +90,15 @@ and a `print` to it fails with `Specified printer could not be found.` On many W
 the default printer is `Microsoft Print to PDF`: `printers.getDefault` then returns `null`.
 
 `jobs` in `printers.detail` is the number of jobs in the printer's queue, sent by any program. It
-is `null` for network printers added in NanoPrint, and when the system does not answer within two
+is `null` for printers added in NanoPrint, and when the system does not answer within two
 seconds.
 
 ### `print`
 
-- `printer`: `{name}` of a printer the operating system reports or the user added in NanoPrint as
-  a network printer. `{host, port}` (`port` defaults to 9100) must match the address of a network
-  printer the user added (an IP address compares in its canonical form, a host name ignoring
-  case); any other address fails with `Network printers must be added in NanoPrint first`.
+- `printer`: `{name}` of a printer the operating system reports or the user added in NanoPrint.
+  `{host, port}` (`port` defaults to 9100) must match the address of a network printer the user
+  added (an IP address compares in its canonical form, a host name ignoring case); any other address
+  fails with `Network printers must be added in NanoPrint first`.
 - `options`: `jobName` (shown in the queue), `copies` (1–10), `encoding` for plain text: a name,
   or `{from, to}`, of which only `to` (the printer's encoding) matters because JSON text is already
   Unicode. An `encoding` of any other shape, or an object without `to`, refuses the job instead of
@@ -143,7 +144,7 @@ Event objects:
 | `severity`    | `INFO`, `WARN`, `ERROR` or `FATAL`                                                                                                                        |
 | `statusCode`  | What the system reported: a status bit (number) on Windows, a CUPS keyword elsewhere; `left-queue`, `canceled` or `sent` when NanoPrint infers the status |
 | `message`     | Printer, job id and status, such as `POS-58, job 12: COMPLETE`                                                                                            |
-| `jobId`       | `JOB` only: the job's id in the system's queue. Absent for network printers added in NanoPrint                                                            |
+| `jobId`       | `JOB` only: the job's id in the system's queue. Absent for printers added in NanoPrint                                                                    |
 | `jobName`     | `JOB` only: the `jobName` of the `print` call (`NanoPrint` when it had none)                                                                              |
 
 `PRINTER` events come when a printer's status changes, with every status it now has: `OFFLINE`
@@ -176,8 +177,8 @@ A job finishes with one of these, and no event follows:
   restarted. It may have printed or not.
 
 A job waiting for a printer that is off stays `SCHEDULED`, or reports `OFFLINE` or `ERROR` when the
-system notices, and prints when the printer comes back unless it is canceled. Network printers added
-in NanoPrint send `COMPLETE` once they take every byte, and no `PRINTER` events.
+system notices, and prints when the printer comes back unless it is canceled. Printers added
+in NanoPrint (network and Bluetooth) send `COMPLETE` once they take every byte, and no `PRINTER` events.
 
 Windows reports changes as they happen. CUPS (macOS and Linux) is read every second while the site
 has jobs to follow, and every ten seconds otherwise. Nothing is watched while no page listens.
