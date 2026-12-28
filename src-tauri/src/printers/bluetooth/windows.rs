@@ -5,6 +5,10 @@ use std::{
     io,
     mem::MaybeUninit,
     ptr,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -26,8 +30,8 @@ use windows_sys::{
 };
 
 use super::{
-    Address, BluetoothPrinter, CLOSE_DELAY, Device, Error, Kind, WRITE_TIMEOUT, is_printer,
-    low_energy, merge,
+    Address, BluetoothPrinter, CLOSE_DELAY, Device, Error, Kind, SEND_BUFFER, Turn, WRITE_TIMEOUT,
+    is_printer, low_energy, merge,
 };
 use crate::printers::windows::wide_to_string;
 
@@ -44,26 +48,46 @@ const CHUNK: usize = 1024;
 const LINGER: Duration = Duration::from_secs(10);
 
 pub async fn devices() -> Result<Vec<Device>, Error> {
-    // Without Bluetooth, this fails at once and nothing is searched.
-    let classic = blocking(list).await??;
-    Ok(match low_energy::devices().await {
-        Ok(low_energy) => merge(classic, low_energy),
-        // Older Bluetooth adapters only have the classic one.
-        Err(error) => {
-            log::warn!("could not look for Bluetooth Low Energy devices: {error}");
-            classic
-        }
-    })
+    // Without Bluetooth, both fail at once.
+    let (classic, low_energy) = tokio::join!(blocking(list), low_energy::devices());
+    both(classic.flatten(), low_energy)
 }
 
-pub async fn send(printer: &BluetoothPrinter, data: Vec<u8>) -> Result<(), Error> {
+/// All the devices. Not finding those of one kind does not hide the others: older Bluetooth adapters
+/// only have the classic one, and most printers with Low Energy need nothing of it.
+fn both(
+    classic: Result<Vec<Device>, Error>,
+    low_energy: Result<Vec<Device>, Error>,
+) -> Result<Vec<Device>, Error> {
+    match (classic, low_energy) {
+        (Ok(classic), Ok(low_energy)) => Ok(merge(classic, low_energy)),
+        (Ok(classic), Err(error)) => {
+            log::warn!("could not look for Bluetooth Low Energy devices: {error}");
+            Ok(classic)
+        }
+        (Err(error), Ok(low_energy)) => {
+            log::warn!("could not list the paired Bluetooth devices: {error}");
+            Ok(low_energy)
+        }
+        (Err(error), Err(_)) => Err(error),
+    }
+}
+
+pub async fn send(printer: &BluetoothPrinter, data: Vec<u8>, turn: Turn) -> Result<(), Error> {
     let address = printer.address;
     if printer.kind != Kind::Classic {
+        let _turn = turn;
         return low_energy::send(address, printer.kind, &data).await;
     }
-    blocking(move || print(address, &data))
-        .await?
-        .map_err(|error| Error::System(error.to_string()))
+    let caller = Caller::default();
+    let gone = Arc::clone(&caller.gone);
+    blocking(move || {
+        // Kept here: the printer is only free once the connection closes.
+        let _turn = turn;
+        print(address, &data, &gone)
+    })
+    .await?
+    .map_err(|error| Error::System(error.to_string()))
 }
 
 /// Winsock's Bluetooth calls block. Each is bounded: Windows gives up on a printer that is off
@@ -84,20 +108,35 @@ fn socket() -> io::Result<Socket> {
     )
 }
 
-fn print(address: Address, data: &[u8]) -> io::Result<()> {
+/// Tells the thread that prints when nobody waits for it any more: the job was stopped.
+#[derive(Default)]
+struct Caller {
+    gone: Arc<AtomicBool>,
+}
+
+impl Drop for Caller {
+    fn drop(&mut self) {
+        self.gone.store(true, Ordering::Relaxed);
+    }
+}
+
+fn print(address: Address, data: &[u8], stopped: &AtomicBool) -> io::Result<()> {
     let socket = socket()?;
     socket.connect(&serial_port(address)?)?;
     socket.set_linger(Some(LINGER))?;
+    // Without it the job is sent all the same; only its end is at more risk.
+    if let Err(error) = socket.set_send_buffer_size(SEND_BUFFER) {
+        log::debug!("could not limit what waits to be sent over Bluetooth: {error}");
+    }
     let deadline = Instant::now() + WRITE_TIMEOUT;
     let mut rest = data;
     while !rest.is_empty() {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "the printer stopped taking data",
-            ));
+        if stopped.load(Ordering::Relaxed) {
+            return Err(io::Error::other("the job was stopped"));
         }
+        let left = time_left(deadline).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::TimedOut, "the printer stopped taking data")
+        })?;
         socket.set_write_timeout(Some(left))?;
         let sent = socket.send(&rest[..rest.len().min(CHUNK)])?;
         rest = &rest[sent..];
@@ -110,16 +149,21 @@ fn print(address: Address, data: &[u8]) -> io::Result<()> {
 fn drain(socket: &Socket) {
     let deadline = Instant::now() + CLOSE_DELAY;
     let mut sink = [MaybeUninit::uninit(); 256];
-    loop {
-        let left = deadline.saturating_duration_since(Instant::now());
+    while let Some(left) = time_left(deadline) {
         // The job is already sent: an error here only means there is nothing more to read.
-        if left.is_zero()
-            || socket.set_read_timeout(Some(left)).is_err()
+        if socket.set_read_timeout(Some(left)).is_err()
             || !matches!(socket.recv(&mut sink), Ok(1..))
         {
             return;
         }
     }
+}
+
+/// The time until `deadline`, or `None` once it is over. Less than a millisecond counts as over:
+/// Winsock takes whole ones, and with zero it waits forever.
+fn time_left(deadline: Instant) -> Option<Duration> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    (left >= Duration::from_millis(1)).then_some(left)
 }
 
 /// The Serial Port service of the device at `address`.
@@ -237,13 +281,13 @@ impl Found {
         let class = unsafe { result.lpServiceClassId.as_ref() }.map_or(0, |class| class.data1);
         // SAFETY: null or a NUL-terminated string in the buffer.
         let name = unsafe { wide_to_string(result.lpszServiceInstanceName) };
+        let printer = is_printer(class);
         Some(Device {
-            name: name
-                .filter(|name| !name.trim().is_empty())
-                .unwrap_or_else(|| address.to_string()),
+            name: name.unwrap_or_default().trim().to_owned(),
             address,
             kind: Kind::Classic,
-            printer: is_printer(class),
+            printer,
+            likely: printer,
         })
     }
 }
@@ -302,17 +346,39 @@ mod tests {
             address: ADDRESS,
             kind: Kind::Classic,
             printer: true,
+            likely: true,
         };
         let device = found("MPT-II", 0x04_0680, BTHNS_RESULT_DEVICE_AUTHENTICATED);
         assert_eq!(device, Some(printer));
         let unnamed = found("", 0x24_0404, BTHNS_RESULT_DEVICE_REMEMBERED).unwrap();
-        assert_eq!(unnamed.name, "00:11:22:AA:BB:CC");
+        assert_eq!(unnamed.name, "", "never its address, which pages would see");
         assert!(!unnamed.printer);
     }
 
     #[test]
     fn leaves_out_devices_that_are_not_paired() {
         assert_eq!(found("Phone", 0x5a_020c, 0), None);
+    }
+
+    #[test]
+    fn never_waits_forever_at_the_end_of_a_time_limit() {
+        assert_eq!(time_left(Instant::now()), None);
+        assert_eq!(time_left(Instant::now() + Duration::from_micros(900)), None);
+        let socket = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+        let left = time_left(Instant::now() + Duration::from_secs(1)).unwrap();
+        socket.set_read_timeout(Some(left)).unwrap();
+        assert!(socket.read_timeout().unwrap().is_some());
+    }
+
+    #[test]
+    fn lists_one_kind_of_device_when_the_other_fails() {
+        let printer = found("MPT-II", 0x04_0680, BTHNS_RESULT_DEVICE_AUTHENTICATED).unwrap();
+        let one = || Ok(vec![printer.clone()]);
+        let failure = || Err(Error::System("no".into()));
+        assert_eq!(both(one(), failure()).unwrap().len(), 1);
+        assert_eq!(both(failure(), one()).unwrap().len(), 1);
+        let off = both(Err(Error::Unavailable), failure());
+        assert!(matches!(off, Err(Error::Unavailable)));
     }
 
     #[test]

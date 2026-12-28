@@ -14,6 +14,13 @@ and versions follow [Semantic Versioning](https://semver.org/).
   paired in the system's settings first. On Windows, NanoPrint also finds and prints to nearby
   printers with Bluetooth Low Energy, which need no pairing.
 
+### Fixed
+
+- Revoking a site now stops what it is printing on a network printer added in NanoPrint, and
+  removing the printer stops every job going to it. Both used to take effect after the job ended.
+- An automatic update waits for a print job that takes more than five minutes, instead of cutting it
+  off.
+
 ## [0.7.0] - 2026-12-22
 
 ### Added

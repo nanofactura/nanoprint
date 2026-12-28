@@ -169,7 +169,8 @@ later attempt gets its prompt.
 The decision is remembered for `https://` sites and for `localhost` (development). Other `http://`
 sites are asked again every time NanoPrint starts, because on plain HTTP another machine on the
 network could impersonate them. Every decision, remembered or not, appears in the NanoPrint panel,
-where the user can revoke it at any time; the site's open connections then close.
+where the user can revoke it at any time; the site's open connections then close, and its jobs to
+printers added in NanoPrint stop, even halfway through a ticket.
 
 ## HTTPS pages
 
@@ -269,7 +270,8 @@ waits two seconds after the last byte, so `qz.print()` takes a few seconds to re
 50 seconds only to reach a printer that does not answer at first: if your page has a time limit of
 its own, make it two minutes for printers whose `connection` is `Bluetooth`, or it will report a
 failure for a ticket that is about to print, and printing it again gives two. Bluetooth Low Energy is
-slow (a few KB per second): keep images small.
+slow (a few KB per second): keep images small. A job that takes more than five minutes to send, some
+900 KB, is cut short.
 
 Over Remote Desktop, a printer redirected with Easy Print (driver "Remote Desktop Easy Print")
 cannot receive raw data. Install the printer's own driver on the remote computer and turn off the

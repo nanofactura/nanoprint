@@ -80,10 +80,11 @@ export interface PrinterView {
 
 /** Mirrors `Device` in `src-tauri/src/printers/bluetooth.rs`. */
 export interface BluetoothDevice {
+  /** Empty when the device does not say it. */
   name: string;
   address: string;
   /** How to connect to it; `addBluetoothPrinter` takes it back as it is. */
-  kind: 'classic' | 'lowEnergy' | 'lowEnergyRandom';
+  kind: 'classic' | 'lowEnergy' | 'lowEnergyRandom' | 'lowEnergyUnknown';
   /** Whether it says it is a printer. Some printers do not. */
   printer: boolean;
 }

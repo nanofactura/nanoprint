@@ -107,6 +107,7 @@
   "history.reason.network_printer": "The page named the address of a network printer that is not added in NanoPrint (Printers tab).",
   "history.reason.printer_not_found": "The printer is not installed on this computer (renamed or removed?).",
   "history.reason.printer_hidden": "The printer is not offered to sites (Printers tab).",
+  "history.reason.job_stopped": "Stopped: the site’s permission was revoked or the printer was removed while it printed.",
   "error.code.certificate_not_ready": "The certificate is still being prepared; try again in a few seconds",
   "error.code.trust_tool_missing": "The certutil tool is missing: install the libnss3-tools (or nss-tools) package",
   "error.code.trust_failed": "The system did not make the change",

@@ -76,6 +76,7 @@
     'network_printer',
     'printer_not_found',
     'printer_hidden',
+    'job_stopped',
   ] as const;
   type ReasonCode = (typeof reasonCodes)[number];
 

@@ -1,11 +1,11 @@
 //! The Printers tab: the printers the system reports and those the user adds in NanoPrint,
 //! which of them web pages may use, and a test page to check one.
 
-use std::{sync::Arc, time::Instant};
+use std::{future, sync::Arc, time::Instant};
 
 use icu_normalizer::DecomposingNormalizerBorrowed;
 use serde::Serialize;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
 use crate::{
     agent::{self, Destination, PrinterCache},
@@ -14,6 +14,7 @@ use crate::{
     settings::{Settings, SettingsStore},
     store::{Event, EventKind, Store},
     ui_error::UiError,
+    updates::Updates,
 };
 
 /// Characters per line on a 58 mm roll, the narrowest common one. Wider rolls fit them too.
@@ -193,10 +194,18 @@ async fn add(
     Ok(())
 }
 
-/// Removes a printer the user added. Jobs to it are refused from then on.
+/// Removes a printer the user added. The jobs going to it stop, and new ones are refused.
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value.
-pub fn remove_printer(settings: State<'_, SettingsStore>, name: String) -> Result<(), UiError> {
+pub fn remove_printer(
+    settings: State<'_, SettingsStore>,
+    links: State<'_, Arc<Links>>,
+    name: String,
+) -> Result<(), UiError> {
+    let removed: Vec<_> = agent::added_printers(&settings.get())
+        .filter(|added| added.printer().name == name)
+        .filter_map(|added| added.address())
+        .collect();
     settings
         .update(|settings| {
             settings
@@ -208,6 +217,9 @@ pub fn remove_printer(settings: State<'_, SettingsStore>, name: String) -> Resul
             settings.shared_printers.remove(&name);
         })
         .map_err(|error| UiError::with_detail("settings", &error))?;
+    for address in removed {
+        links.stop(&address);
+    }
     Ok(())
 }
 
@@ -237,7 +249,8 @@ pub async fn print_test_page(
     let data = test_page(locale, &name, &app.package_info().version.to_string());
     let bytes = data.len();
     let started = Instant::now();
-    let error = agent::send(&links, found, job_name.clone(), data)
+    let _printing = app.state::<Updates>().printing();
+    let failure = agent::send(&links, found, job_name.clone(), data, future::pending())
         .await
         .err();
     let event = Event {
@@ -246,11 +259,11 @@ pub async fn print_test_page(
         job_name: Some(&job_name),
         bytes: Some(bytes),
         duration: Some(started.elapsed()),
-        error: error.as_deref(),
+        error: failure.as_ref().map(|failure| failure.history.as_str()),
     };
-    if let Some(error) = &error {
+    if let Some(failure) = &failure {
         agent::record(&store, EventKind::JobFailed, &event);
-        return Err(UiError::with_detail("print_failed", error));
+        return Err(UiError::with_detail("print_failed", &failure.message));
     }
     agent::record(&store, EventKind::JobPrinted, &event);
     Ok(())

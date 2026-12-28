@@ -29,7 +29,10 @@
   let saving = $state(false);
   const selected = $derived(devices?.find((device) => device.address === address));
 
-  /** Chooses a device, and names the printer after it unless the user wrote a name. */
+  /**
+   * Chooses a device, and names the printer after it unless the user wrote a name. A device without
+   * a name leaves it to the user: sites see the name, and must not learn the address.
+   */
   function choose(device: BluetoothDevice): void {
     if (!name.trim() || name === nameOf(selected)) name = nameOf(device);
     address = device.address;
@@ -104,12 +107,14 @@
         }}
       >
         <Select.Trigger id="bluetooth-device" class="w-full">
-          <span class="truncate">{selected?.name ?? t('settings.printers.chooseDevice')}</span>
+          <span class="truncate">
+            {selected ? selected.name || selected.address : t('settings.printers.chooseDevice')}
+          </span>
         </Select.Trigger>
         <Select.Content>
           {#each devices as device (device.address)}
-            <Select.Item value={device.address} label={device.name}>
-              <span class="truncate">{device.name}</span>
+            <Select.Item value={device.address} label={device.name || device.address}>
+              {#if device.name}<span class="truncate">{device.name}</span>{/if}
               <span class="text-xs text-muted-foreground">{device.address}</span>
             </Select.Item>
           {/each}

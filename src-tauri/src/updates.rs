@@ -17,7 +17,7 @@
 //! installs by itself again.
 
 use std::{
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -102,8 +102,26 @@ pub struct Updates {
     failed: Mutex<Option<String>>,
     /// One check or download at a time, whether automatic or asked for.
     checking: tokio::sync::Mutex<()>,
-    /// When a job last printed (see [`Updates::printed`]).
-    last_print: Mutex<Option<Instant>>,
+    jobs: Arc<Mutex<Jobs>>,
+}
+
+/// The print jobs, which an update never interrupts.
+#[derive(Default)]
+struct Jobs {
+    in_progress: usize,
+    /// When one last ended.
+    last: Option<Instant>,
+}
+
+/// A print job in progress, until dropped (see [`Updates::printing`]).
+pub struct Printing(Arc<Mutex<Jobs>>);
+
+impl Drop for Printing {
+    fn drop(&mut self) {
+        let mut jobs = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        jobs.in_progress -= 1;
+        jobs.last = Some(Instant::now());
+    }
 }
 
 impl Updates {
@@ -115,7 +133,7 @@ impl Updates {
             pending: Mutex::default(),
             failed: Mutex::default(),
             checking: tokio::sync::Mutex::new(()),
-            last_print: Mutex::default(),
+            jobs: Arc::default(),
         }
     }
 
@@ -142,19 +160,23 @@ impl Updates {
         self.available().is_some() || self.pending().is_some()
     }
 
-    /// Called by the print server for every job, so an update never interrupts printing.
-    pub fn printed(&self) {
-        *self
-            .last_print
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+    fn jobs(&self) -> MutexGuard<'_, Jobs> {
+        self.jobs.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Called for every job, which keeps the result until it ends: one to a slow printer, or that
+    /// waits for others, can take longer than [`IDLE_BEFORE_INSTALL`].
+    pub fn printing(&self) -> Printing {
+        self.jobs().in_progress += 1;
+        Printing(Arc::clone(&self.jobs))
     }
 
     fn idle(&self) -> bool {
-        self.last_print
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_none_or(|at| at.elapsed() >= IDLE_BEFORE_INSTALL)
+        let jobs = self.jobs();
+        jobs.in_progress == 0
+            && jobs
+                .last
+                .is_none_or(|at| at.elapsed() >= IDLE_BEFORE_INSTALL)
     }
 }
 
@@ -476,9 +498,13 @@ mod tests {
     fn waits_until_printing_has_been_quiet() {
         let updates = Updates::new();
         assert!(updates.idle(), "nothing has printed yet");
-        updates.printed();
+        let (first, second) = (updates.printing(), updates.printing());
+        drop(first);
+        updates.jobs().last = Instant::now().checked_sub(IDLE_BEFORE_INSTALL);
+        assert!(!updates.idle(), "a long job is still printing");
+        drop(second);
         assert!(!updates.idle(), "a job just printed");
-        *updates.last_print.lock().unwrap() = Instant::now().checked_sub(IDLE_BEFORE_INSTALL);
+        updates.jobs().last = Instant::now().checked_sub(IDLE_BEFORE_INSTALL);
         assert!(updates.idle(), "the last job is old enough");
     }
 

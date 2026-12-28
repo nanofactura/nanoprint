@@ -1,15 +1,23 @@
 //! Bluetooth through BlueZ, the Linux Bluetooth service, over D-Bus: NanoPrint registers as a
-//! client of the Serial Port Profile, asks BlueZ to connect it to the printer, and gets the
-//! connection's socket.
+//! client of the Serial Port Profile while it has jobs, asks BlueZ to connect it to the printer, and
+//! gets the connection's socket.
 // zbus's `interface` macro reads every argument, also those a method ignores.
 #![allow(clippy::used_underscore_binding)]
 
-use std::{collections::HashMap, io, os::unix::net, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    io,
+    os::unix::net,
+    sync::{Arc, LazyLock, Mutex, PoisonError},
+    time::Duration,
+};
 
+use socket2::SockRef;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::UnixStream,
-    sync::mpsc,
+    runtime::Handle,
+    sync::oneshot,
     time::timeout,
 };
 use zbus::{
@@ -20,19 +28,21 @@ use zbus::{
 };
 
 use super::{
-    Address, BluetoothPrinter, CLOSE_DELAY, Device, Error, Kind, WRITE_TIMEOUT, is_printer,
+    Address, BluetoothPrinter, CLOSE_DELAY, Device, Error, Kind, SEND_BUFFER, Turn, WRITE_TIMEOUT,
+    is_printer,
 };
 
 const BLUEZ: &str = "org.bluez";
 const BLUEZ_PATH: &str = "/org/bluez";
 const DEVICE: &str = "org.bluez.Device1";
+const ADAPTER: &str = "org.bluez.Adapter1";
 const PROFILE_MANAGER: &str = "org.bluez.ProfileManager1";
 /// The Serial Port service.
 const SERIAL_PORT: &str = "00001101-0000-1000-8000-00805f9b34fb";
-/// Where NanoPrint's side of the profile lives, on a bus connection of its own per job.
+/// Where NanoPrint's side of the profile lives, on a bus connection of its own.
 const PROFILE_PATH: &str = "/com/nanofactura/nanoprint/SerialPort";
-/// How long to wait for BlueZ to answer about the devices it knows.
-const LIST_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long to wait for BlueZ to answer what it does not have to ask a device.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long to wait for the printer to accept the connection.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -58,8 +68,14 @@ pub async fn devices() -> Result<Vec<Device>, Error> {
     Ok(devices.into_iter().map(|(_, device)| device).collect())
 }
 
-pub async fn send(printer: &BluetoothPrinter, data: Vec<u8>) -> Result<(), Error> {
-    print(&system_bus().await?, printer.address, &data).await
+pub async fn send(printer: &BluetoothPrinter, data: Vec<u8>, turn: Turn) -> Result<(), Error> {
+    /// The profile that the jobs in progress share.
+    static PROFILE: LazyLock<Shared> = LazyLock::new(Shared::default);
+    let _turn = turn;
+    let lease = timeout(CONNECT_TIMEOUT, Lease::take(&PROFILE, system_bus()))
+        .await
+        .map_err(|_| Error::System("the Bluetooth service did not answer".into()))??;
+    print(&lease.profile, printer.address, &data).await
 }
 
 async fn system_bus() -> Result<Connection, Error> {
@@ -69,14 +85,14 @@ async fn system_bus() -> Result<Connection, Error> {
     })
 }
 
-/// Sends `data` over a new connection to the printer. BlueZ forgets the profile when `bus` closes.
-async fn print(bus: &Connection, address: Address, data: &[u8]) -> Result<(), Error> {
-    let (path, _) = known_devices(bus)
+/// Sends `data` over a new connection to the printer.
+async fn print(profile: &Profile, address: Address, data: &[u8]) -> Result<(), Error> {
+    let (path, _) = known_devices(&profile.bus)
         .await?
         .into_iter()
         .find(|(_, device)| device.address == address)
         .ok_or_else(|| Error::System("the printer is not paired with this computer".into()))?;
-    let mut stream = timeout(CONNECT_TIMEOUT, connect(bus, &path))
+    let mut stream = timeout(CONNECT_TIMEOUT, profile.connect(&path))
         .await
         .map_err(|_| Error::System("the printer did not answer".into()))??;
     timeout(WRITE_TIMEOUT, stream.write_all(data))
@@ -92,9 +108,10 @@ async fn print(bus: &Connection, address: Address, data: &[u8]) -> Result<(), Er
     Ok(())
 }
 
-/// The paired devices that offer a serial port, and where BlueZ keeps them.
+/// The paired devices that offer a serial port, and where BlueZ keeps them. BlueZ keeps one per
+/// Bluetooth adapter: of a device paired with several, the one of an adapter that is on.
 async fn known_devices(bus: &Connection) -> Result<Vec<(OwnedObjectPath, Device)>, Error> {
-    let objects = timeout(LIST_TIMEOUT, async {
+    let objects = timeout(ANSWER_TIMEOUT, async {
         ObjectManagerProxy::builder(bus)
             .destination(BLUEZ)?
             .path("/")?
@@ -106,16 +123,46 @@ async fn known_devices(bus: &Connection) -> Result<Vec<(OwnedObjectPath, Device)
     })
     .await
     .map_err(|_| Error::System("the Bluetooth service did not answer".into()))??;
-    Ok(objects
+    // An adapter's devices are under its path.
+    let on: HashSet<String> = objects
+        .iter()
+        .filter(|(_, interfaces)| {
+            properties(interfaces, ADAPTER)
+                .and_then(|adapter| adapter.get("Powered")?.downcast_ref::<bool>().ok())
+                .unwrap_or_default()
+        })
+        .map(|(path, _)| path.as_str().to_owned())
+        .collect();
+    let mut devices: Vec<_> = objects
         .into_iter()
         .filter_map(|(path, interfaces)| Some((path, device(&interfaces)?)))
-        .collect())
+        .collect();
+    devices.sort_by_cached_key(|(path, _)| {
+        let adapter = path
+            .as_str()
+            .rsplit_once('/')
+            .map_or("", |(parent, _)| parent);
+        (!on.contains(adapter), path.as_str().to_owned())
+    });
+    let mut seen = HashSet::new();
+    devices.retain(|(_, device)| seen.insert(device.address));
+    Ok(devices)
 }
 
-fn device(interfaces: &HashMap<OwnedInterfaceName, HashMap<String, OwnedValue>>) -> Option<Device> {
-    let (_, properties) = interfaces
+type Interfaces = HashMap<OwnedInterfaceName, HashMap<String, OwnedValue>>;
+
+fn properties<'a>(
+    interfaces: &'a Interfaces,
+    interface: &str,
+) -> Option<&'a HashMap<String, OwnedValue>> {
+    interfaces
         .iter()
-        .find(|(name, _)| name.as_str() == DEVICE)?;
+        .find(|(name, _)| name.as_str() == interface)
+        .map(|(_, properties)| properties)
+}
+
+fn device(interfaces: &Interfaces) -> Option<Device> {
+    let properties = properties(interfaces, DEVICE)?;
     let text = |name| properties.get(name)?.downcast_ref::<String>().ok();
     if !properties.get("Paired")?.downcast_ref::<bool>().ok()? {
         return None;
@@ -134,57 +181,152 @@ fn device(interfaces: &HashMap<OwnedInterfaceName, HashMap<String, OwnedValue>>)
         .get("Class")
         .and_then(|class| class.downcast_ref::<u32>().ok())
         .unwrap_or_default();
+    // The name the user gave it, or its own. For a device without one, BlueZ makes it up from the
+    // address.
+    let name = text("Alias").unwrap_or_default();
+    let made_up = name.replace('-', ":").parse() == Ok(address);
+    let printer = is_printer(class);
     Some(Device {
-        // The name the user gave it, or its own.
-        name: text("Alias").unwrap_or_else(|| address.to_string()),
+        name: if made_up { String::new() } else { name },
         address,
         kind: Kind::Classic,
-        printer: is_printer(class),
+        printer,
+        likely: printer,
     })
 }
 
-/// Has BlueZ connect to the serial port of the device at `path`.
-async fn connect(bus: &Connection, path: &OwnedObjectPath) -> Result<UnixStream, Error> {
-    let (connected, mut connections) = mpsc::channel(1);
-    bus.object_server()
-        .at(PROFILE_PATH, SerialPort { connected })
-        .await?;
-    let options = HashMap::from([
-        ("Name", Value::from("NanoPrint")),
-        ("Role", Value::from("client")),
-        // Connect only when a job needs it, not whenever the printer is around.
-        ("AutoConnect", Value::from(false)),
-    ]);
-    Proxy::new(bus, BLUEZ, BLUEZ_PATH, PROFILE_MANAGER)
-        .await?
-        .call_method(
-            "RegisterProfile",
-            &(
-                ObjectPath::from_static_str_unchecked(PROFILE_PATH),
-                SERIAL_PORT,
-                options,
-            ),
-        )
-        .await?;
-    Proxy::new(bus, BLUEZ, path, DEVICE)
-        .await?
-        .call_method("ConnectProfile", &(SERIAL_PORT,))
-        .await?;
-    // BlueZ hands over the connection before it answers the call above.
-    let socket: std::os::fd::OwnedFd = connections
-        .recv()
-        .await
-        .ok_or_else(|| Error::System("the Bluetooth service gave no connection".into()))?
-        .into();
-    // An RFCOMM socket, not a Unix one: both are stream sockets, read and written alike.
-    let socket = net::UnixStream::from(socket);
-    socket.set_nonblocking(true)?;
-    Ok(UnixStream::from_std(socket)?)
+/// NanoPrint's registration as a client of the Serial Port Profile. BlueZ only heeds one per
+/// profile, so the jobs in progress share it, whatever printers they go to.
+struct Profile {
+    bus: Connection,
+    waiting: Waiting,
+}
+
+/// The jobs that wait for a connection, by where BlueZ keeps their printer.
+type Waiting = Arc<Mutex<HashMap<OwnedObjectPath, oneshot::Sender<OwnedFd>>>>;
+
+impl Profile {
+    async fn register(bus: Connection) -> Result<Self, Error> {
+        let waiting = Waiting::default();
+        let port = SerialPort {
+            waiting: Arc::clone(&waiting),
+        };
+        bus.object_server().at(PROFILE_PATH, port).await?;
+        let options = HashMap::from([
+            ("Name", Value::from("NanoPrint")),
+            ("Role", Value::from("client")),
+            // Connect only when a job needs it, not whenever the printer is around.
+            ("AutoConnect", Value::from(false)),
+        ]);
+        let path = ObjectPath::from_static_str_unchecked(PROFILE_PATH);
+        Proxy::new(&bus, BLUEZ, BLUEZ_PATH, PROFILE_MANAGER)
+            .await?
+            .call_method("RegisterProfile", &(path, SERIAL_PORT, options))
+            .await?;
+        Ok(Self { bus, waiting })
+    }
+
+    /// Has BlueZ connect to the serial port of the device at `path`.
+    async fn connect(&self, path: &OwnedObjectPath) -> Result<UnixStream, Error> {
+        let (connected, connection) = oneshot::channel();
+        self.waiting
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(path.clone(), connected);
+        Proxy::new(&self.bus, BLUEZ, path, DEVICE)
+            .await?
+            .call_method("ConnectProfile", &(SERIAL_PORT,))
+            .await?;
+        // BlueZ hands over the connection before it answers the call above.
+        let socket: std::os::fd::OwnedFd = connection
+            .await
+            .map_err(|_| Error::System("the Bluetooth service gave no connection".into()))?
+            .into();
+        // An RFCOMM socket, not a Unix one: both are stream sockets, read and written alike.
+        let socket = net::UnixStream::from(socket);
+        socket.set_nonblocking(true)?;
+        // Without it the job is sent all the same; only its end is at more risk.
+        if let Err(error) = SockRef::from(&socket).set_send_buffer_size(SEND_BUFFER) {
+            log::debug!("could not limit what waits to be sent over Bluetooth: {error}");
+        }
+        Ok(UnixStream::from_std(socket)?)
+    }
+
+    async fn unregister(&self) {
+        let path = ObjectPath::from_static_str_unchecked(PROFILE_PATH);
+        let unregistered = timeout(ANSWER_TIMEOUT, async {
+            Proxy::new(&self.bus, BLUEZ, BLUEZ_PATH, PROFILE_MANAGER)
+                .await?
+                .call_method("UnregisterProfile", &(path,))
+                .await
+        });
+        // BlueZ also forgets the profile when the bus connection closes, a little later.
+        if !matches!(unregistered.await, Ok(Ok(_))) {
+            log::debug!("could not unregister the Serial Port Profile");
+        }
+    }
+}
+
+/// The profile while there are jobs, and how many. The lock is held to register and unregister it, so
+/// one ends before the other starts.
+type Shared = Arc<tokio::sync::Mutex<Jobs>>;
+
+#[derive(Default)]
+struct Jobs {
+    profile: Option<Arc<Profile>>,
+    count: usize,
+}
+
+/// A job's use of the shared profile, which is unregistered after the last one.
+struct Lease {
+    shared: Shared,
+    profile: Arc<Profile>,
+}
+
+impl Lease {
+    /// Registers the profile on `bus`, unless other jobs have it already.
+    async fn take(
+        shared: &Shared,
+        bus: impl Future<Output = Result<Connection, Error>>,
+    ) -> Result<Self, Error> {
+        let mut jobs = shared.lock().await;
+        let profile = if let Some(profile) = &jobs.profile {
+            Arc::clone(profile)
+        } else {
+            let profile = Arc::new(Profile::register(bus.await?).await?);
+            jobs.profile = Some(Arc::clone(&profile));
+            profile
+        };
+        jobs.count += 1;
+        Ok(Self {
+            shared: Arc::clone(shared),
+            profile,
+        })
+    }
+}
+
+impl Drop for Lease {
+    /// Also when the job is stopped halfway, so this cannot wait for BlueZ.
+    fn drop(&mut self) {
+        let Ok(runtime) = Handle::try_current() else {
+            return; // NanoPrint is closing, and its bus connection with it.
+        };
+        let shared = Arc::clone(&self.shared);
+        runtime.spawn(async move {
+            let mut jobs = shared.lock().await;
+            jobs.count -= 1;
+            if jobs.count == 0
+                && let Some(profile) = jobs.profile.take()
+            {
+                profile.unregister().await;
+            }
+        });
+    }
 }
 
 /// NanoPrint's side of the Serial Port Profile, which BlueZ calls.
 struct SerialPort {
-    connected: mpsc::Sender<OwnedFd>,
+    waiting: Waiting,
 }
 
 // The signatures are BlueZ's.
@@ -193,16 +335,19 @@ struct SerialPort {
 impl SerialPort {
     fn new_connection(
         &self,
-        _device: OwnedObjectPath,
+        device: OwnedObjectPath,
         socket: OwnedFd,
         _properties: HashMap<String, OwnedValue>,
     ) -> fdo::Result<()> {
-        self.connected
-            .try_send(socket)
-            .map_err(|_| fdo::Error::Failed("no job is waiting for a connection".into()))
+        self.waiting
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&device)
+            .and_then(|job| job.send(socket).ok())
+            .ok_or_else(|| fdo::Error::Failed("no job is waiting for a connection".into()))
     }
 
-    /// The connection closes when the job ends, and with it NanoPrint's bus connection.
+    /// The connection closes when its job ends.
     fn request_disconnection(&self, _device: OwnedObjectPath) {}
 
     fn release(&self) {}
@@ -213,17 +358,23 @@ mod tests {
     #![allow(clippy::needless_pass_by_value)] // D-Bus methods take their arguments by value.
 
     use std::{
-        io::Read,
-        sync::{Arc, Mutex},
+        io::{Read, Write},
+        thread,
+        time::Instant,
     };
 
+    use tokio::task::JoinHandle;
     use zbus::message::Header;
 
     use super::*;
     use crate::test_bus::Bus;
 
-    const PRINTER: &str = "/org/bluez/hci0/dev_00_11_22_AA_BB_CC";
-    const PRINTER_ADDRESS: &str = "00:11:22:AA:BB:CC";
+    const KITCHEN: &str = "/org/bluez/hci0/dev_00_11_22_AA_BB_CC";
+    const KITCHEN_ADDRESS: &str = "00:11:22:AA:BB:CC";
+    const COUNTER: &str = "/org/bluez/hci0/dev_00_11_22_AA_BB_DD";
+    const COUNTER_ADDRESS: &str = "00:11:22:AA:BB:DD";
+    const PRINTER: u32 = 0x04_0680;
+    const HEADSET: u32 = 0x24_0404;
 
     /// Who registered a profile, and where it is: a bus name and an object path.
     type Registered = Arc<Mutex<Option<(String, OwnedObjectPath)>>>;
@@ -238,22 +389,44 @@ mod tests {
             profile: OwnedObjectPath,
             uuid: &str,
             options: HashMap<String, OwnedValue>,
-        ) {
+        ) -> fdo::Result<()> {
             assert_eq!(uuid, SERIAL_PORT);
             assert_eq!(options["Role"], Value::from("client").try_into().unwrap());
-            let sender = header.sender().unwrap().to_string();
-            *self.0.lock().unwrap() = Some((sender, profile));
+            let mut registered = self.0.lock().unwrap();
+            if registered.is_some() {
+                return Err(fdo::Error::Failed("UUID already registered".into()));
+            }
+            *registered = Some((header.sender().unwrap().to_string(), profile));
+            Ok(())
+        }
+
+        fn unregister_profile(&self, profile: OwnedObjectPath) {
+            let registered = self.0.lock().unwrap().take();
+            assert_eq!(registered.unwrap().1, profile);
+        }
+    }
+
+    struct Adapter {
+        powered: bool,
+    }
+
+    #[zbus::interface(name = "org.bluez.Adapter1")]
+    impl Adapter {
+        #[zbus(property)]
+        fn powered(&self) -> bool {
+            self.powered
         }
     }
 
     struct FakeDevice {
+        path: &'static str,
         address: &'static str,
         alias: &'static str,
         class: u32,
         services: Vec<&'static str>,
         paired: bool,
-        /// The connection to hand over, or `None` for a printer that is off.
-        socket: Mutex<Option<net::UnixStream>>,
+        /// The connections to hand over, one per job. None for a printer that is off.
+        sockets: Mutex<Vec<net::UnixStream>>,
         registered: Registered,
     }
 
@@ -291,10 +464,10 @@ mod tests {
         ) -> fdo::Result<()> {
             assert_eq!(uuid, SERIAL_PORT);
             let socket = self
-                .socket
+                .sockets
                 .lock()
                 .unwrap()
-                .take()
+                .pop()
                 .ok_or_else(|| fdo::Error::Failed("br-connection-page-timeout".into()))?;
             let (client, profile) = self.registered.lock().unwrap().clone().unwrap();
             let socket = OwnedFd::from(std::os::fd::OwnedFd::from(socket));
@@ -304,7 +477,7 @@ mod tests {
                 Some("org.bluez.Profile1"),
                 "NewConnection",
                 &(
-                    ObjectPath::from_static_str_unchecked(PRINTER),
+                    ObjectPath::from_static_str_unchecked(self.path),
                     socket,
                     HashMap::<String, OwnedValue>::new(),
                 ),
@@ -314,100 +487,220 @@ mod tests {
         }
     }
 
-    /// A Bluetooth service that knows a printer, a headset, and a printer no longer paired. The
-    /// printer hands over `socket` when asked to connect.
-    async fn fake_bluez(bus: &Bus, socket: Option<net::UnixStream>) -> Connection {
-        let service = bus.connect().await;
-        let server = service.object_server();
-        let registered = Registered::default();
-        let device = |address, alias, class, services, paired, socket| FakeDevice {
-            address,
-            alias,
-            class,
-            services,
-            paired,
-            socket: Mutex::new(socket),
-            registered: Arc::clone(&registered),
-        };
-        server.at("/", fdo::ObjectManager).await.unwrap();
-        server
-            .at(BLUEZ_PATH, ProfileManager(Arc::clone(&registered)))
-            .await
-            .unwrap();
-        let serial = || vec![SERIAL_PORT];
-        let headset = vec!["0000110b-0000-1000-8000-00805f9b34fb"];
-        for (path, device) in [
-            (
-                PRINTER,
-                device(PRINTER_ADDRESS, "MPT-II", 0x04_0680, serial(), true, socket),
-            ),
-            (
-                "/org/bluez/hci0/dev_00_11_22_AA_BB_01",
-                device(
-                    "00:11:22:AA:BB:01",
-                    "Headset",
-                    0x24_0404,
-                    headset,
-                    true,
-                    None,
-                ),
-            ),
-            (
-                "/org/bluez/hci0/dev_00_11_22_AA_BB_02",
-                device("00:11:22:AA:BB:02", "Old", 0x04_0680, serial(), false, None),
-            ),
-        ] {
-            server.at(path, device).await.unwrap();
+    /// A Bluetooth service on a bus of its own. Like some versions of BlueZ, it refuses to register
+    /// a profile twice.
+    struct FakeBluez {
+        bus: Bus,
+        service: Connection,
+        registered: Registered,
+        shared: Shared,
+    }
+
+    impl FakeBluez {
+        async fn new() -> Self {
+            let bus = Bus::new();
+            let service = bus.connect().await;
+            let registered = Registered::default();
+            let server = service.object_server();
+            server.at("/", fdo::ObjectManager).await.unwrap();
+            let manager = ProfileManager(Arc::clone(&registered));
+            server.at(BLUEZ_PATH, manager).await.unwrap();
+            service.request_name(BLUEZ).await.unwrap();
+            Self {
+                bus,
+                service,
+                registered,
+                shared: Shared::default(),
+            }
         }
-        service.request_name(BLUEZ).await.unwrap();
-        service
+
+        async fn adapter(&self, path: &str, powered: bool) {
+            let server = self.service.object_server();
+            server.at(path, Adapter { powered }).await.unwrap();
+        }
+
+        /// Adds a paired printer, unless `change` makes it something else.
+        async fn device(
+            &self,
+            path: &'static str,
+            address: &'static str,
+            change: impl FnOnce(&mut FakeDevice),
+        ) {
+            let mut device = FakeDevice {
+                path,
+                address,
+                alias: "MPT-II",
+                class: PRINTER,
+                services: vec![SERIAL_PORT],
+                paired: true,
+                sockets: Mutex::default(),
+                registered: Arc::clone(&self.registered),
+            };
+            change(&mut device);
+            self.service.object_server().at(path, device).await.unwrap();
+        }
+
+        /// Adds a printer that is on, and returns the other end of its connection.
+        async fn printer(&self, path: &'static str, address: &'static str) -> net::UnixStream {
+            let (ours, paper) = net::UnixStream::pair().unwrap();
+            self.device(path, address, |device| device.sockets = vec![ours].into())
+                .await;
+            paper
+        }
+
+        async fn devices(&self) -> Vec<Device> {
+            let devices = known_devices(&self.bus.connect().await).await.unwrap();
+            devices.into_iter().map(|(_, device)| device).collect()
+        }
+
+        async fn print(&self, address: &str, data: &[u8]) -> Result<(), Error> {
+            let bus = async { Ok(self.bus.connect().await) };
+            let lease = Lease::take(&self.shared, bus).await?;
+            print(&lease.profile, address.parse().unwrap(), data).await
+        }
+    }
+
+    /// Reads all that comes out of a connection, until it closes.
+    fn read(mut paper: net::UnixStream) -> JoinHandle<Vec<u8>> {
+        tokio::task::spawn_blocking(move || {
+            let mut data = Vec::new();
+            paper.read_to_end(&mut data).unwrap();
+            data
+        })
     }
 
     #[tokio::test]
     async fn lists_paired_devices_with_a_serial_port() {
-        let bus = Bus::new();
-        let _bluez = fake_bluez(&bus, None).await;
-        let devices = known_devices(&bus.connect().await).await.unwrap();
-        let devices: Vec<_> = devices.into_iter().map(|(_, device)| device).collect();
+        let bluez = FakeBluez::new().await;
+        bluez.device(KITCHEN, KITCHEN_ADDRESS, |_| {}).await;
+        bluez
+            .device("/org/bluez/hci0/dev_1", "00:11:22:AA:BB:01", |device| {
+                device.class = HEADSET;
+                device.services = vec!["0000110b-0000-1000-8000-00805f9b34fb"];
+            })
+            .await;
+        bluez
+            .device("/org/bluez/hci0/dev_2", "00:11:22:AA:BB:02", |device| {
+                device.paired = false;
+            })
+            .await;
         assert_eq!(
-            devices,
+            bluez.devices().await,
             [Device {
                 name: "MPT-II".into(),
-                address: PRINTER_ADDRESS.parse().unwrap(),
+                address: KITCHEN_ADDRESS.parse().unwrap(),
                 kind: Kind::Classic,
                 printer: true,
+                likely: true,
             }]
         );
     }
 
     #[tokio::test]
-    async fn delivers_the_bytes_over_the_connection_bluez_hands_over() {
-        let bus = Bus::new();
-        let (ours, mut paper) = net::UnixStream::pair().unwrap();
-        let _bluez = fake_bluez(&bus, Some(ours)).await;
-        let received = tokio::task::spawn_blocking(move || {
-            let mut data = Vec::new();
-            paper.read_to_end(&mut data).unwrap();
-            data
+    async fn never_takes_the_address_for_a_name() {
+        let bluez = FakeBluez::new().await;
+        bluez
+            .device(KITCHEN, KITCHEN_ADDRESS, |device| {
+                device.alias = "00-11-22-AA-BB-CC";
+            })
+            .await;
+        assert_eq!(bluez.devices().await[0].name, "");
+    }
+
+    #[tokio::test]
+    async fn uses_the_adapter_that_is_on() {
+        let bluez = FakeBluez::new().await;
+        bluez.adapter("/org/bluez/hci0", false).await;
+        bluez.adapter("/org/bluez/hci1", true).await;
+        // Paired with both.
+        bluez.device(KITCHEN, KITCHEN_ADDRESS, |_| {}).await;
+        let paper = bluez
+            .printer("/org/bluez/hci1/dev_00_11_22_AA_BB_CC", KITCHEN_ADDRESS)
+            .await;
+        assert_eq!(bluez.devices().await.len(), 1);
+        let received = read(paper);
+        bluez.print(KITCHEN_ADDRESS, b"ticket").await.unwrap();
+        assert_eq!(received.await.unwrap(), b"ticket");
+    }
+
+    #[tokio::test]
+    async fn prints_to_several_printers_at_once_and_again_later() {
+        let bluez = FakeBluez::new().await;
+        let kitchen = read(bluez.printer(KITCHEN, KITCHEN_ADDRESS).await);
+        let counter = read(bluez.printer(COUNTER, COUNTER_ADDRESS).await);
+        let (first, second) = tokio::join!(
+            bluez.print(KITCHEN_ADDRESS, b"kitchen"),
+            bluez.print(COUNTER_ADDRESS, b"counter"),
+        );
+        first.unwrap();
+        second.unwrap();
+        assert_eq!(kitchen.await.unwrap(), b"kitchen");
+        assert_eq!(counter.await.unwrap(), b"counter");
+
+        // The profile was given back: a later job registers it again.
+        let bar = read(
+            bluez
+                .printer("/org/bluez/hci0/dev_3", "00:11:22:AA:BB:03")
+                .await,
+        );
+        bluez.print("00:11:22:AA:BB:03", b"bar").await.unwrap();
+        assert_eq!(bar.await.unwrap(), b"bar");
+    }
+
+    #[tokio::test]
+    async fn gives_the_profile_back_when_a_job_is_stopped() {
+        let bluez = FakeBluez::new().await;
+        // It takes the connection and no data.
+        let _paper = bluez.printer(KITCHEN, KITCHEN_ADDRESS).await;
+        let endless = vec![0; 1 << 20];
+        let job = bluez.print(KITCHEN_ADDRESS, &endless);
+        assert!(timeout(Duration::from_millis(500), job).await.is_err());
+        let counter = read(bluez.printer(COUNTER, COUNTER_ADDRESS).await);
+        bluez.print(COUNTER_ADDRESS, b"counter").await.unwrap();
+        assert_eq!(counter.await.unwrap(), b"counter");
+        assert!(bluez.shared.lock().await.count <= 1);
+    }
+
+    /// The connection closes [`CLOSE_DELAY`] after the printer got the job, not after the system
+    /// took it to send it later.
+    #[tokio::test]
+    async fn waits_for_a_slow_printer_to_get_the_whole_job() {
+        let bluez = FakeBluez::new().await;
+        let mut paper = bluez.printer(KITCHEN, KITCHEN_ADDRESS).await;
+        let last_byte = tokio::task::spawn_blocking(move || {
+            let (mut data, mut piece) = (0, [0; 1024]);
+            let mut last = Instant::now();
+            loop {
+                let read = paper.read(&mut piece).unwrap();
+                if read == 0 {
+                    return (data, last);
+                }
+                data += read;
+                last = Instant::now();
+                paper.write_all(b"\x12").unwrap(); // A status byte, which nobody asked for.
+                thread::sleep(Duration::from_millis(50));
+            }
         });
-        let address = PRINTER_ADDRESS.parse().unwrap();
-        print(&bus.connect().await, address, b"\x1b@ticket")
+        bluez
+            .print(KITCHEN_ADDRESS, &vec![b'x'; 64 << 10])
             .await
             .unwrap();
-        assert_eq!(received.await.unwrap(), b"\x1b@ticket");
+        let closed = Instant::now();
+        let (received, last) = last_byte.await.unwrap();
+        assert_eq!(received, 64 << 10);
+        let waited = closed.saturating_duration_since(last);
+        assert!(waited > CLOSE_DELAY / 2, "closed after {waited:?}");
     }
 
     #[tokio::test]
     async fn reports_a_printer_that_is_off_or_not_paired() {
-        let bus = Bus::new();
-        let _bluez = fake_bluez(&bus, None).await;
+        let bluez = FakeBluez::new().await;
+        bluez.device(KITCHEN, KITCHEN_ADDRESS, |_| {}).await;
         for (address, reason) in [
-            (PRINTER_ADDRESS, "br-connection-page-timeout"),
-            ("00:11:22:AA:BB:02", "not paired"),
+            (KITCHEN_ADDRESS, "br-connection-page-timeout"),
+            (COUNTER_ADDRESS, "not paired"),
         ] {
-            let error = print(&bus.connect().await, address.parse().unwrap(), b"x")
-                .await
-                .unwrap_err();
+            let error = bluez.print(address, b"x").await.unwrap_err();
             assert!(error.to_string().contains(reason), "{error}");
         }
     }
@@ -417,5 +710,8 @@ mod tests {
         let bus = Bus::new();
         let devices = known_devices(&bus.connect().await).await;
         assert!(matches!(devices, Err(Error::Unavailable)));
+        let connection = async { Ok(bus.connect().await) };
+        let lease = Lease::take(&Shared::default(), connection).await;
+        assert!(matches!(lease, Err(Error::Unavailable)));
     }
 }

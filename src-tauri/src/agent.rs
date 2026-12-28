@@ -189,7 +189,7 @@ impl Agent for AppAgent {
 
     fn print(&self, origin: &str, request: PrintRequest) -> BoxFuture<'static, Result<(), String>> {
         // An update waits until printing has been quiet for a while.
-        self.app.state::<Updates>().printed();
+        let printing = self.app.state::<Updates>().printing();
         let store = Arc::clone(&self.store);
         let cache = Arc::clone(&self.printers);
         let monitor = Arc::clone(&self.monitor);
@@ -197,7 +197,9 @@ impl Agent for AppAgent {
         let settings = self.settings();
         let origin = origin.to_owned();
         let admission = self.admit(&origin);
+        let mut revocations = self.permissions.subscribe();
         Box::pin(async move {
+            let _printing = printing;
             if let Admission::Limited { report } = admission {
                 if report {
                     let event = Event {
@@ -218,7 +220,11 @@ impl Agent for AppAgent {
             };
             let bytes = request.data.len() * usize::try_from(request.copies).unwrap_or(1);
             let started = Instant::now();
-            let result = deliver(&cache, &links, &settings, request, &job_name).await;
+            let revoked = async {
+                // As in the server, missed revocations may have this site's among them.
+                while revocations.recv().await.is_ok_and(|other| other != origin) {}
+            };
+            let result = deliver(&cache, &links, &settings, request, &job_name, revoked).await;
             let event = Event {
                 origin: Some(&origin),
                 printer: Some(&target),
@@ -416,9 +422,9 @@ impl Listener for AppListener {
 
 /// Why a job did not print: the message for the page, and what the history keeps (a code the
 /// panel translates, or the system's own message).
-struct Failure {
-    message: String,
-    history: String,
+pub struct Failure {
+    pub message: String,
+    pub history: String,
 }
 
 impl Failure {
@@ -435,16 +441,24 @@ impl Failure {
             message,
         }
     }
+
+    fn stopped() -> Self {
+        Self::coded(
+            "job_stopped",
+            "The job was stopped: the site or the printer was removed from NanoPrint",
+        )
+    }
 }
 
-/// Sends the job to the printer queue, or straight to a printer the user added. Returns where it
-/// went, and its id in the system's queue.
+/// Sends the job to the printer queue, or straight to a printer the user added, unless the site is
+/// `revoked` meanwhile. Returns where it went, and its id in the system's queue.
 async fn deliver(
     cache: &PrinterCache,
     links: &Links,
     settings: &Settings,
     request: PrintRequest,
     job_name: &str,
+    revoked: impl Future<Output = ()>,
 ) -> Result<(Destination, Option<u32>), Failure> {
     // Only printers the operating system reports or the user added can be used: the name never
     // reaches the spooler unless it matches one exactly, and a page's address must be one the
@@ -474,9 +488,14 @@ async fn deliver(
     let data = request
         .data
         .repeat(usize::try_from(request.copies).unwrap_or(1));
-    let job = send(links, destination.clone(), job_name.to_owned(), data)
-        .await
-        .map_err(Failure::system)?;
+    let job = send(
+        links,
+        destination.clone(),
+        job_name.to_owned(),
+        data,
+        revoked,
+    )
+    .await?;
     Ok((destination, job))
 }
 
@@ -497,6 +516,15 @@ impl Destination {
             Self::System(printer) => printer.clone(),
             Self::Network(printer) => printer.printer(),
             Self::Bluetooth(printer) => printer.printer(),
+        }
+    }
+
+    /// What tells apart the printers NanoPrint itself connects to (see [`Links`]).
+    pub fn address(&self) -> Option<String> {
+        match self {
+            Self::System(_) => None,
+            Self::Network(printer) => Some(printer.address()),
+            Self::Bluetooth(printer) => Some(printer.address.to_string()),
         }
     }
 }
@@ -540,35 +568,46 @@ pub async fn find_printer(
 }
 
 /// Prints `data` as one raw job. Returns the job's id in the system's queue, if it went through
-/// one. The error is the system's message.
+/// one; those are canceled there. The others stop when `stopped` ends or the user removes the
+/// printer.
 pub async fn send(
     links: &Links,
     destination: Destination,
     job_name: String,
     data: Vec<u8>,
-) -> Result<Option<u32>, String> {
-    match destination {
-        Destination::Network(printer) => {
-            let _turn = links.turn(printer.address()).await;
-            network::send(&printer, &data)
-                .await
-                .map(|()| None)
-                .map_err(|error| format!("{}: {error}", printer.address()))
+    stopped: impl Future<Output = ()>,
+) -> Result<Option<u32>, Failure> {
+    let sent = match &destination {
+        Destination::Network(printer) => links
+            .run(printer.address(), stopped, |turn| async move {
+                let _turn = turn;
+                network::send(printer, &data)
+                    .await
+                    .map_err(|error| format!("{}: {error}", printer.address()))
+            })
+            .await
+            .ok_or_else(Failure::stopped)?
+            .map(|()| None),
+        Destination::Bluetooth(printer) => links
+            .run(printer.address.to_string(), stopped, |turn| async move {
+                bluetooth::send(printer, data, turn)
+                    .await
+                    .map_err(|error| error.to_string())
+            })
+            .await
+            .ok_or_else(Failure::stopped)?
+            .map(|()| None),
+        Destination::System(printer) => {
+            let name = printer.name.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                printers::print_raw(&name, &job_name, &data)
+            })
+            .await
+            .map_err(|error| error.to_string())
+            .and_then(|sent| sent.map_err(|error| error.to_string()))
         }
-        Destination::Bluetooth(printer) => {
-            let _turn = links.turn(printer.address.to_string()).await;
-            bluetooth::send(&printer, data)
-                .await
-                .map(|()| None)
-                .map_err(|error| error.to_string())
-        }
-        Destination::System(printer) => tauri::async_runtime::spawn_blocking(move || {
-            printers::print_raw(&printer.name, &job_name, &data)
-        })
-        .await
-        .map_err(|error| error.to_string())?
-        .map_err(|error| error.to_string()),
-    }
+    };
+    sent.map_err(Failure::system)
 }
 
 /// The system's printer list. Listing can take seconds (an offline network printer on Windows),
@@ -658,9 +697,30 @@ mod tests {
     async fn deliver_to(settings: &Settings, printer: PrinterTarget) -> Result<(), Failure> {
         // Network printers are found without listing the system's printers.
         let cache = PrinterCache::default();
-        deliver(&cache, &Links::default(), settings, job(printer, 2), "Test")
+        let (links, job) = (Links::default(), job(printer, 2));
+        deliver(&cache, &links, settings, job, "Test", future::pending())
             .await
             .map(drop)
+    }
+
+    #[tokio::test]
+    async fn stops_printing_when_the_site_is_revoked() {
+        // A printer that takes the connection and no data.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let settings = added("Kitchen", listener.local_addr().unwrap().port());
+        let mut endless = job(PrinterTarget::Name("Kitchen".into()), 10);
+        endless.data = vec![0; 4 << 20];
+        let (revoke, revoked) = tokio::sync::oneshot::channel::<()>();
+        let (cache, links) = (PrinterCache::default(), Links::default());
+        let revoked = async { drop(revoked.await) };
+        let printing = deliver(&cache, &links, &settings, endless, "Test", revoked);
+        let revoking = async {
+            let printer = listener.accept().await.unwrap();
+            revoke.send(()).unwrap();
+            printer
+        };
+        let (printed, _printer) = tokio::join!(printing, revoking);
+        assert_eq!(printed.err().unwrap().history, "job_stopped");
     }
 
     #[tokio::test]

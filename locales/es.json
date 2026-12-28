@@ -107,6 +107,7 @@
   "history.reason.network_printer": "La página indicó la dirección de una impresora de red que no está agregada en NanoPrint (pestaña Impresoras).",
   "history.reason.printer_not_found": "La impresora no está instalada en esta computadora (¿se renombró o se quitó?).",
   "history.reason.printer_hidden": "La impresora no se ofrece a los sitios (pestaña Impresoras).",
+  "history.reason.job_stopped": "Se detuvo: se revocó el permiso del sitio o se quitó la impresora mientras imprimía.",
   "error.code.certificate_not_ready": "El certificado todavía se está preparando; probá de nuevo en unos segundos",
   "error.code.trust_tool_missing": "Falta la herramienta certutil: instalá el paquete libnss3-tools (o nss-tools)",
   "error.code.trust_failed": "El sistema no hizo el cambio",

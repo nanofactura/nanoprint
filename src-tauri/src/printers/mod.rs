@@ -21,7 +21,7 @@ use std::{
 };
 
 use serde::Serialize;
-use tokio::sync::OwnedMutexGuard;
+use tokio::sync::{Notify, OwnedMutexGuard};
 
 use crate::server::Printer;
 
@@ -83,12 +83,26 @@ fn check_name(name: &str) -> Option<String> {
 /// One connection at a time per printer the user added: most take a single one, and two jobs at
 /// once would mix on paper or fail. Jobs to different printers do not wait for each other.
 #[derive(Default)]
-pub struct Links(Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>);
+pub struct Links(Mutex<HashMap<String, Arc<Link>>>);
+
+#[derive(Default)]
+struct Link {
+    turn: Arc<tokio::sync::Mutex<()>>,
+    removed: Notify,
+}
+
+/// A job's turn to use a printer. The next job waits until it is dropped.
+pub type Turn = OwnedMutexGuard<()>;
 
 impl Links {
-    /// Waits for the jobs already going to the printer at `address`. The next one waits until the
-    /// guard is dropped.
-    pub async fn turn(&self, address: String) -> OwnedMutexGuard<()> {
+    /// Runs `job` after the jobs already going to the printer at `address`. Stops it, and returns
+    /// `None`, when `stopped` ends or the user removes the printer.
+    pub async fn run<F: Future>(
+        &self,
+        address: String,
+        stopped: impl Future<Output = ()>,
+        job: impl FnOnce(Turn) -> F,
+    ) -> Option<F::Output> {
         let link = Arc::clone(
             self.0
                 .lock()
@@ -96,7 +110,20 @@ impl Links {
                 .entry(address)
                 .or_default(),
         );
-        link.lock_owned().await
+        tokio::select! {
+            biased;
+            () = link.removed.notified() => None,
+            () = stopped => None,
+            done = async { job(Arc::clone(&link.turn).lock_owned().await).await } => Some(done),
+        }
+    }
+
+    /// Stops the jobs going to the printer at `address`, which the user removed.
+    pub fn stop(&self, address: &str) {
+        let links = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(link) = links.get(address) {
+            link.removed.notify_waiters();
+        }
     }
 }
 
@@ -113,6 +140,10 @@ pub enum Error {
 
 #[cfg(test)]
 mod tests {
+    use std::{future, pin::pin};
+
+    use futures_util::poll;
+
     use super::*;
 
     fn printer(name: &str, driver: Option<&str>, port: Option<&str>) -> Printer {
@@ -136,13 +167,37 @@ mod tests {
     #[tokio::test]
     async fn sends_one_job_at_a_time_to_each_printer() {
         let links = Links::default();
-        let first = links.turn("a".into()).await;
+        let job = |address: &str| {
+            links.run(address.into(), future::pending(), |turn| {
+                future::ready(turn)
+            })
+        };
+        let first = job("a").await.unwrap();
         // Another printer does not wait.
-        drop(links.turn("b".into()).await);
-        let mut second = std::pin::pin!(links.turn("a".into()));
-        assert!(futures_util::poll!(second.as_mut()).is_pending());
+        drop(job("b").await.unwrap());
+        let mut second = pin!(job("a"));
+        assert!(poll!(second.as_mut()).is_pending());
         drop(first);
-        second.await;
+        assert!(second.await.is_some());
+    }
+
+    #[tokio::test]
+    async fn stops_the_jobs_of_a_revoked_site_or_a_removed_printer() {
+        let links = Links::default();
+        let endless = |_: Turn| future::pending::<()>();
+        let mut printing = pin!(links.run("a".into(), future::pending(), endless));
+        let mut waiting = pin!(links.run("a".into(), future::pending(), endless));
+        let mut other = pin!(links.run("b".into(), future::pending(), endless));
+        for job in [&mut printing, &mut waiting, &mut other] {
+            assert!(poll!(job.as_mut()).is_pending());
+        }
+        links.stop("a");
+        assert!(printing.await.is_none());
+        assert!(waiting.await.is_none());
+        assert!(poll!(other.as_mut()).is_pending());
+
+        let revoked = links.run("c".into(), future::ready(()), endless);
+        assert!(revoked.await.is_none());
     }
 
     #[test]

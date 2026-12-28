@@ -93,8 +93,10 @@ names QZ Tray carries the non-affiliation notice from the README.
 
 A receipt printer has classic Bluetooth, Bluetooth Low Energy (BLE) or both
 (`src-tauri/src/printers/bluetooth.rs`). The Printers tab lists the devices to add one from; those
-that say they are printers come first, and the others are listed too, as some printers do not say
-it. A device with both is used over classic Bluetooth when it is paired as a printer, which is
+that say they are printers come first, then those with a serial port that printers also use, and
+the others are listed too, as some printers say nothing. Only the first kind is chosen beforehand: a
+scale may have the same serial port. A device with no name is listed by its address, but the user has
+to name the printer, as pages see the name. A device with both is used over classic Bluetooth when it is paired as a printer, which is
 faster.
 
 **Classic** printers offer the Serial Port Profile (SPP): a stream of bytes, like a network
@@ -103,9 +105,10 @@ printer's port 9100. The user pairs them in the system's settings.
 - **Windows:** Winsock's Bluetooth sockets. Windows finds the printer's channel from the service's
   UUID, so no COM port has to be created. Only `ws2_32.dll` is needed, which every Windows has, also
   without Bluetooth.
-- **Linux:** BlueZ over D-Bus. For each job NanoPrint registers as an SPP client on a bus connection
-  of its own, asks BlueZ to connect, and gets the connection's socket; the registration ends with
-  that bus connection.
+- **Linux:** BlueZ over D-Bus. NanoPrint registers as an SPP client, asks BlueZ to connect, and gets
+  the connection's socket. BlueZ heeds one registration per profile, so the jobs in progress share
+  it, and it ends with the last one. Of a printer paired with several Bluetooth adapters, NanoPrint
+  uses the one that is on.
 
 **BLE** printers (Windows only, through WinRT) have no serial port but a GATT service with a
 characteristic that takes the bytes, up to 100 at a time.
@@ -119,6 +122,8 @@ characteristic that takes the bytes, up to 100 at a time.
   closely, as it does not look at what it prints.
 - NanoPrint tries again only to connect. Once it has sent part of a job, a failure ends it: sending
   it again could print the ticket twice.
+- A job may take up to five minutes, some 900 KB: without a limit, one message could keep the
+  printer busy for hours.
 - Many of these printers cannot be paired. NanoPrint searches for five seconds when the user opens
   the form to add one or asks again. Windows only connects to an unpaired device it heard from
   lately, so when a printer does not answer NanoPrint listens for it, up to ten seconds, and tries
@@ -130,7 +135,11 @@ Bluetooth. The Printers tab does not offer it there.
 Each job uses one connection, one job at a time per printer, with time limits. The connection stays
 open for two seconds after the last byte: many printers have a Bluetooth module that drops what it
 has not handed over yet when the connection ends, which would lose the end of the ticket and its
-cut.
+cut. For the same reason, NanoPrint has the system hold only 2 KB of a classic job at a time: by
+default it holds tens of KB, and the two seconds would be over before the printer got them.
+
+Revoking a site stops its jobs to the printers added in NanoPrint, and removing a printer stops those
+going to it, even halfway through a ticket. Jobs in the system's queue are canceled there.
 
 A classic Bluetooth printer can also be installed in the system, on the COM port Windows creates for
 it; it then works through the print queue like any other.

@@ -84,6 +84,8 @@ apple-native-keyring-store = { version = "1", features = ["keychain"] }
 zbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# Bluetooth sockets' options; already used by tokio.
+socket2 = "0.6"
 # BlueZ (Bluetooth) and, on arm64, the tray host; already used by the credential store.
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 

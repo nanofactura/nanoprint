@@ -3,12 +3,12 @@
 
 use std::future::{Ready, ready};
 
-use super::{BluetoothPrinter, Device, Error};
+use super::{BluetoothPrinter, Device, Error, Turn};
 
 pub fn devices() -> Ready<Result<Vec<Device>, Error>> {
     ready(Err(Error::Unavailable))
 }
 
-pub fn send(_printer: &BluetoothPrinter, _data: Vec<u8>) -> Ready<Result<(), Error>> {
+pub fn send(_printer: &BluetoothPrinter, _data: Vec<u8>, _turn: Turn) -> Ready<Result<(), Error>> {
     ready(Err(Error::Unavailable))
 }

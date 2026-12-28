@@ -26,7 +26,7 @@ use std::{fmt, str::FromStr, time::Duration};
 
 use serde::{Deserialize, Serialize};
 
-use super::check_name;
+use super::{Turn, check_name};
 use crate::server::Printer;
 
 /// How long a classic printer may take to take in a whole job (a slow printer with a small buffer reads
@@ -36,9 +36,12 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 /// hands the data over to the printer as it goes, and drops what is left when the connection ends:
 /// the end of the ticket and its cut would be lost.
 const CLOSE_DELAY: Duration = Duration::from_secs(2);
+/// How many bytes of a job may wait in the system for a classic printer to take them. Systems hold
+/// tens of KB, so [`CLOSE_DELAY`] would start, and end, long before the printer got them all.
+const SEND_BUFFER: usize = 2048;
 
 /// The address that identifies a Bluetooth device, written `00:11:22:AA:BB:CC`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Address([u8; 6]);
 
@@ -62,6 +65,8 @@ pub enum Kind {
     LowEnergy,
     /// Bluetooth Low Energy, with an address the device made up. Connecting needs to know which.
     LowEnergyRandom,
+    /// Bluetooth Low Energy, when Windows does not say which address it is (before version 2004).
+    LowEnergyUnknown,
 }
 
 impl FromStr for Address {
@@ -162,11 +167,16 @@ pub fn check(name: &str, address: &str, kind: Kind) -> Result<BluetoothPrinter, 
 /// `src/lib/agent.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Device {
+    /// Empty when it does not say its name. Its address never takes the place of the name, which web
+    /// pages see once the device is added as a printer.
     pub name: String,
     pub address: Address,
     pub kind: Kind,
     /// Whether it says it is a printer. Some printers do not.
     pub printer: bool,
+    /// Whether it may be one: it offers a service that printers use, and other devices too.
+    #[serde(skip)]
+    pub likely: bool,
 }
 
 /// Whether a Class of Device is that of a printer: major class Imaging, with the Printer bit
@@ -188,7 +198,7 @@ pub enum Error {
 }
 
 /// Adds `more` to `devices`. A device that is in both stays as it was, unless only the new entry
-/// says that it is a printer.
+/// says that it is, or may be, a printer.
 #[cfg(any(windows, test))]
 fn merge(mut devices: Vec<Device>, more: Vec<Device>) -> Vec<Device> {
     for device in more {
@@ -197,9 +207,10 @@ fn merge(mut devices: Vec<Device>, more: Vec<Device>) -> Vec<Device> {
             .find(|known| known.address == device.address)
         {
             None => devices.push(device),
-            Some(known) if device.printer && !known.printer => {
+            Some(known) if device.likely && !known.likely => {
                 known.kind = device.kind;
-                known.printer = true;
+                known.printer = device.printer;
+                known.likely = true;
             }
             Some(_) => {}
         }
@@ -212,18 +223,46 @@ fn merge(mut devices: Vec<Device>, more: Vec<Device>) -> Vec<Device> {
 /// seconds.
 pub async fn devices() -> Result<Vec<Device>, Error> {
     let mut devices = system::devices().await?;
-    devices.sort_by_key(|device| (!device.printer, device.name.to_lowercase()));
+    sort(&mut devices);
     Ok(devices)
 }
 
-/// Sends `data` to `printer` as one job, over a connection of its own.
-pub async fn send(printer: &BluetoothPrinter, data: Vec<u8>) -> Result<(), Error> {
-    system::send(printer, data).await
+/// Printers first, then what may be one, then the rest, each by name and those without one last.
+fn sort(devices: &mut [Device]) {
+    devices.sort_by_key(|device| {
+        (
+            !device.printer,
+            !device.likely,
+            device.name.is_empty(),
+            device.name.to_lowercase(),
+        )
+    });
+}
+
+/// Sends `data` to `printer` as one job, over a connection of its own. Keeps `turn` until the
+/// printer is free, even if the caller stops waiting.
+pub async fn send(printer: &BluetoothPrinter, data: Vec<u8>, turn: Turn) -> Result<(), Error> {
+    system::send(printer, data, turn).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whether a device says it is a printer, and whether it may be one.
+    const PRINTER: (bool, bool) = (true, true);
+    const LIKELY: (bool, bool) = (false, true);
+    const OTHER: (bool, bool) = (false, false);
+
+    fn device(name: &str, last: u8, kind: Kind, (printer, likely): (bool, bool)) -> Device {
+        Device {
+            name: name.into(),
+            address: Address([0, 0, 0, 0, 0, last]),
+            kind,
+            printer,
+            likely,
+        }
+    }
 
     #[test]
     fn reads_and_writes_addresses() {
@@ -284,34 +323,45 @@ mod tests {
 
     #[test]
     fn lists_a_device_once() {
-        let device = |name: &str, last: u8, kind, printer| Device {
-            name: name.into(),
-            address: Address([0, 0, 0, 0, 0, last]),
-            kind,
-            printer,
-        };
         let merged = merge(
             vec![
-                device("Classic printer", 1, Kind::Classic, true),
-                device("Printer", 2, Kind::Classic, false),
-                device("Headset", 3, Kind::Classic, false),
+                device("Classic printer", 1, Kind::Classic, PRINTER),
+                device("Printer", 2, Kind::Classic, OTHER),
+                device("Headset", 3, Kind::Classic, OTHER),
+                device("Serial", 5, Kind::Classic, OTHER),
             ],
             vec![
-                device("LE", 1, Kind::LowEnergy, true),
-                device("LE", 2, Kind::LowEnergy, true),
-                device("LE", 3, Kind::LowEnergy, false),
-                device("New", 4, Kind::LowEnergy, false),
+                device("LE", 1, Kind::LowEnergy, PRINTER),
+                device("LE", 2, Kind::LowEnergy, PRINTER),
+                device("LE", 3, Kind::LowEnergy, OTHER),
+                device("New", 4, Kind::LowEnergy, OTHER),
+                device("LE", 5, Kind::LowEnergy, LIKELY),
             ],
         );
         assert_eq!(
             merged,
             [
-                device("Classic printer", 1, Kind::Classic, true),
-                device("Printer", 2, Kind::LowEnergy, true),
-                device("Headset", 3, Kind::Classic, false),
-                device("New", 4, Kind::LowEnergy, false),
+                device("Classic printer", 1, Kind::Classic, PRINTER),
+                device("Printer", 2, Kind::LowEnergy, PRINTER),
+                device("Headset", 3, Kind::Classic, OTHER),
+                device("Serial", 5, Kind::LowEnergy, LIKELY),
+                device("New", 4, Kind::LowEnergy, OTHER),
             ]
         );
+    }
+
+    #[test]
+    fn lists_the_most_likely_printers_first() {
+        let mut devices = vec![
+            device("", 1, Kind::LowEnergy, LIKELY),
+            device("Headset", 2, Kind::Classic, OTHER),
+            device("POS58-B", 3, Kind::LowEnergy, LIKELY),
+            device("Balance", 4, Kind::LowEnergy, LIKELY),
+            device("Printer", 5, Kind::LowEnergy, PRINTER),
+        ];
+        sort(&mut devices);
+        let names: Vec<_> = devices.iter().map(|device| device.name.as_str()).collect();
+        assert_eq!(names, ["Printer", "Balance", "POS58-B", "", "Headset"]);
     }
 
     #[test]
