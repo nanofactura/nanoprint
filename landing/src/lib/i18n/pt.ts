@@ -111,7 +111,7 @@ await qz.print(config, [{ type: 'raw', format: 'command', flavor: 'base64', data
     },
     printers: {
       title: 'Impressoras compatíveis',
-      text: 'Impressoras térmicas de cupom e de cozinha que entendem ESC/POS, de 58 ou 80 mm, conectadas por USB ou pela rede. ESC/POS é a linguagem da maioria das impressoras de cupom.',
+      text: 'Impressoras térmicas de cupom e de cozinha que entendem ESC/POS, de 58 ou 80 mm, conectadas por USB, pela rede ou, no Windows e no Linux, por Bluetooth. ESC/POS é a linguagem da maioria das impressoras de cupom.',
       driversTitle: 'Preciso de um driver?',
       drivers: [
         {
@@ -129,6 +129,10 @@ await qz.print(config, [{ type: 'raw', format: 'command', flavor: 'base64', data
         {
           os: 'Impressora de rede',
           text: 'Não precisa de driver. Adicione a impressora na aba Impressoras do NanoPrint pelo endereço IP e pela porta (geralmente 9100) e configure um IP fixo para ela no roteador, para que ele não mude. Ela também pode ser instalada no sistema como qualquer outra impressora.',
+        },
+        {
+          os: 'Impressora Bluetooth',
+          text: 'No Windows e no Linux, não precisa de driver. Ligue a impressora e adicione-a na aba Impressoras do NanoPrint. Se ela não aparecer, faça antes o pareamento nas configurações de Bluetooth do sistema.',
         },
       ],
       note: 'O NanoPrint não instala drivers, por isso não precisa de permissões de administrador. Impressoras virtuais (PDF, XPS, fax) não são oferecidas aos sites.',
@@ -216,11 +220,15 @@ await qz.print(config, [{ type: 'raw', format: 'command', flavor: 'base64', data
         },
         {
           q: 'Quais impressoras funcionam?',
-          a: 'Impressoras térmicas ESC/POS de cupom e de cozinha, de 58 ou 80 mm, conectadas por USB ou pela rede: instaladas no sistema ou, no caso das impressoras de rede, adicionadas no NanoPrint pelo endereço IP. O painel do NanoPrint imprime uma página de teste e define quais impressoras os sites podem ver.',
+          a: 'Impressoras térmicas ESC/POS de cupom e de cozinha, de 58 ou 80 mm, conectadas por USB, pela rede ou, no Windows e no Linux, por Bluetooth: instaladas no sistema ou, no caso das impressoras de rede e Bluetooth, adicionadas no NanoPrint. O painel do NanoPrint imprime uma página de teste e define quais impressoras os sites podem ver.',
         },
         {
           q: 'Preciso de um driver especial?',
-          a: 'Não. Uma impressora de rede pode ser adicionada no NanoPrint pelo endereço IP, sem driver. Nos outros casos, a impressora precisa estar instalada no sistema operacional, com o driver do fabricante ou um genérico. O NanoPrint envia os comandos como estão.',
+          a: 'Não. Uma impressora de rede pode ser adicionada no NanoPrint pelo endereço IP, e uma Bluetooth escolhendo-a em uma lista, sem driver. Nos outros casos, a impressora precisa estar instalada no sistema operacional, com o driver do fabricante ou um genérico. O NanoPrint envia os comandos como estão.',
+        },
+        {
+          q: 'Funciona com impressoras Bluetooth?',
+          a: 'Sim, desde a versão 0.8.0, no Windows e no Linux. Ligue a impressora, desconecte-a de qualquer celular e adicione-a na aba Impressoras do NanoPrint. Se ela não aparecer, faça antes o pareamento nas configurações de Bluetooth do sistema. As que têm apenas Bluetooth Low Energy (BLE) por enquanto funcionam somente no Windows. No macOS ainda não está disponível.',
         },
         {
           q: 'Uma página da web pode imprimir sem eu perceber?',
@@ -414,6 +422,7 @@ qz.security.setCertificatePromise((resolve) => {
         'Portas: as mesmas do qz-tray.js (`wss://localhost:8181` e `ws://localhost:8182`). Se o usuário escolher outras, informe-as em `qz.websocket.connect({ port: … })`.',
         'Limites: 30 trabalhos por minuto por site, até 10 cópias por trabalho e mensagens de até 2 MiB.',
         'Status da impressora: depois de `qz.printers.startListening()`, a página fica sabendo quando seus trabalhos são impressos ou ficam presos, e o motivo quando a impressora informa (desligada, sem papel).',
+        'Impressoras Bluetooth: a conexão pode levar quase um minuto. Se a sua página limita a espera de `qz.print()`, dê a elas dois minutos (em `qz.printers.details()`, a `connection` delas é `Bluetooth`); senão, ela pode informar um erro quando o cupom ainda vai sair.',
         'Somente impressão raw: arquivos, portas seriais, USB, HID e impressão em pixels, HTML ou PDF não estão disponíveis.',
       ],
     },

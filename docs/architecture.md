@@ -96,8 +96,8 @@ A receipt printer has classic Bluetooth, Bluetooth Low Energy (BLE) or both
 that say they are printers come first, then those with a serial port that printers also use, and
 the others are listed too, as some printers say nothing. Only the first kind is chosen beforehand: a
 scale may have the same serial port. A device with no name is listed by its address, but the user has
-to name the printer, as pages see the name. A device with both is used over classic Bluetooth when it is paired as a printer, which is
-faster.
+to name the printer, as pages see the name. A device with both is used over classic Bluetooth when
+it is paired as a printer, which is faster.
 
 **Classic** printers offer the Serial Port Profile (SPP): a stream of bytes, like a network
 printer's port 9100. The user pairs them in the system's settings.
@@ -138,8 +138,8 @@ has not handed over yet when the connection ends, which would lose the end of th
 cut. For the same reason, NanoPrint has the system hold only 2 KB of a classic job at a time: by
 default it holds tens of KB, and the two seconds would be over before the printer got them.
 
-Revoking a site stops its jobs to the printers added in NanoPrint, and removing a printer stops those
-going to it, even halfway through a ticket. Jobs in the system's queue are canceled there.
+Revoking a site stops its jobs to the printers added in NanoPrint, and removing a printer stops
+those going to it, even halfway through a ticket. Jobs in the system's queue are canceled there.
 
 A classic Bluetooth printer can also be installed in the system, on the COM port Windows creates for
 it; it then works through the print queue like any other.
@@ -439,8 +439,8 @@ printers installed in the operating system or reachable on the network (TCP 9100
 
 ### After 1.0
 
-Direct USB and serial transports, BLE on Linux, Bluetooth on macOS, LAN mode with device pairing, status
-read from the printer itself (paper out, cover open) where the system reports none.
+Direct USB and serial transports, BLE on Linux, Bluetooth on macOS, LAN mode with device pairing,
+status read from the printer itself (paper out, cover open) where the system reports none.
 
 ## Versioning
 

@@ -108,7 +108,7 @@ await qz.print(config, [{ type: 'raw', format: 'command', flavor: 'base64', data
     },
     printers: {
       title: 'Supported printers',
-      text: 'Thermal receipt and kitchen printers that understand ESC/POS, 58 or 80 mm wide, connected by USB or over the network. ESC/POS is the language of most receipt printers.',
+      text: 'Thermal receipt and kitchen printers that understand ESC/POS, 58 or 80 mm wide, connected by USB, over the network or, on Windows and Linux, by Bluetooth. ESC/POS is the language of most receipt printers.',
       driversTitle: 'Do I need a driver?',
       drivers: [
         {
@@ -126,6 +126,10 @@ await qz.print(config, [{ type: 'raw', format: 'command', flavor: 'base64', data
         {
           os: 'Network printer',
           text: "It needs no driver. Add it in NanoPrint's Printers tab by IP address and port (usually 9100), and give it a fixed IP address in your router so it does not change. It can also be installed in the system like any other printer.",
+        },
+        {
+          os: 'Bluetooth printer',
+          text: "On Windows and Linux it needs no driver. Turn it on and add it in NanoPrint's Printers tab. If it does not show up, pair it first in the system's Bluetooth settings.",
         },
       ],
       note: 'NanoPrint does not install drivers, so it needs no administrator rights. Virtual printers (PDF, XPS, fax) are not offered to sites.',
@@ -213,11 +217,15 @@ await qz.print(config, [{ type: 'raw', format: 'command', flavor: 'base64', data
         },
         {
           q: 'Which printers work?',
-          a: "ESC/POS thermal receipt and kitchen printers, 58 or 80 mm, connected by USB or over the network: installed in the system or, for network printers, added in NanoPrint by IP address. NanoPrint's panel prints a test page and chooses which printers sites can see.",
+          a: "ESC/POS thermal receipt and kitchen printers, 58 or 80 mm, connected by USB, over the network or, on Windows and Linux, by Bluetooth: installed in the system or, for network and Bluetooth printers, added in NanoPrint. NanoPrint's panel prints a test page and chooses which printers sites can see.",
         },
         {
           q: 'Do I need a special driver?',
-          a: "No. A network printer can be added in NanoPrint by IP address, with no driver. Otherwise the printer must be installed in the operating system, with the manufacturer's driver or a generic one. NanoPrint sends the commands as they are.",
+          a: "No. A network printer can be added in NanoPrint by IP address, and a Bluetooth printer by choosing it from a list, with no driver. Otherwise the printer must be installed in the operating system, with the manufacturer's driver or a generic one. NanoPrint sends the commands as they are.",
+        },
+        {
+          q: 'Does it work with Bluetooth printers?',
+          a: "Yes, from version 0.8.0, on Windows and Linux. Turn the printer on, disconnect it from any phone and add it in NanoPrint's Printers tab. If it does not show up, pair it first in the system's Bluetooth settings. Printers that have only Bluetooth Low Energy (BLE) work only on Windows for now. It is not available on macOS yet.",
         },
         {
           q: 'Can a web page print without me noticing?',
@@ -410,6 +418,7 @@ qz.security.setCertificatePromise((resolve) => {
         'Ports: the same as qz-tray.js (`wss://localhost:8181` and `ws://localhost:8182`). If the user picks others, pass them in `qz.websocket.connect({ port: … })`.',
         'Limits: 30 jobs a minute per site, up to 10 copies per job and messages of up to 2 MiB.',
         'Printer status: after `qz.printers.startListening()`, the page hears when its jobs print or get stuck, and why when the printer reports it (offline, out of paper).',
+        'Bluetooth printers: connecting can take almost a minute. If your page limits how long it waits for `qz.print()`, give them two minutes (their `connection` in `qz.printers.details()` is `Bluetooth`), or it may report a failure for a ticket that is about to print.',
         'Raw printing only: files, serial ports, USB, HID and pixel, HTML or PDF printing are not available.',
       ],
     },
