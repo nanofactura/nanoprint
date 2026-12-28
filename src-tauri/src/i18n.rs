@@ -83,6 +83,33 @@ mod tests {
         }
     }
 
+    /// What macOS says when it asks whether NanoPrint may use Bluetooth. It reads it from the app's
+    /// bundle.
+    #[test]
+    fn macos_shows_the_same_texts() {
+        let strings = [
+            (
+                Locale::En,
+                include_str!("../macos/en.lproj/InfoPlist.strings"),
+            ),
+            (
+                Locale::Es,
+                include_str!("../macos/es.lproj/InfoPlist.strings"),
+            ),
+            (
+                Locale::PtBr,
+                include_str!("../macos/pt-BR.lproj/InfoPlist.strings"),
+            ),
+        ];
+        for (locale, strings) in strings {
+            let usage = t(locale, "macos.bluetoothUsage");
+            let line = format!(r#""NSBluetoothAlwaysUsageDescription" = "{usage}";"#);
+            assert!(strings.lines().any(|other| other == line), "{line}");
+        }
+        let default = format!("<string>{}</string>", t(Locale::En, "macos.bluetoothUsage"));
+        assert!(include_str!("../Info.plist").contains(&default));
+    }
+
     #[test]
     fn maps_language_tags() {
         assert_eq!(from_tag("es-AR"), Locale::Es);

@@ -5,7 +5,7 @@
     addNetworkPrinter,
     listPrinters,
     printTestPage,
-    removeNetworkPrinter,
+    removePrinter,
     setPrinterShared,
     type PrinterView,
   } from '$lib/agent';
@@ -17,6 +17,7 @@
   import { Switch } from '$lib/components/ui/switch';
   import { describeError } from '$lib/errors';
   import { t } from '$lib/i18n/index.svelte';
+  import AddBluetoothPrinter from './AddBluetoothPrinter.svelte';
 
   /** The port of raw TCP printing, which nearly every network receipt printer uses. */
   const RAW_PORT = '9100';
@@ -34,6 +35,7 @@
   let adding = $state<{ name: string; host: string; port: string }>();
   let addError = $state('');
   let saving = $state(false);
+  let addingBluetooth = $state(false);
 
   /**
    * `refresh` asks the system again; otherwise a list from the last 30 seconds is reused.
@@ -98,7 +100,7 @@
 
   async function remove(name: string): Promise<void> {
     try {
-      await removeNetworkPrinter(name);
+      await removePrinter(name);
       await load(false);
     } catch (e) {
       onerror(t('error.save', { message: describeError(e) }));
@@ -106,7 +108,7 @@
   }
 
   function details(printer: PrinterView): string {
-    if (printer.network) {
+    if (printer.added) {
       return t('settings.printers.address', { address: printer.connection ?? '' });
     }
     const parts = [];
@@ -144,8 +146,8 @@
                 {#if printer.default}
                   <Badge variant="secondary">{t('settings.printers.default')}</Badge>
                 {/if}
-                {#if printer.network}
-                  <Badge variant="outline">{t('settings.printers.network')}</Badge>
+                {#if printer.added}
+                  <Badge variant="outline">{t(`settings.printers.${printer.added}`)}</Badge>
                 {/if}
               </p>
               {#if details(printer)}
@@ -173,7 +175,7 @@
                 </Label>
               </div>
               <div class="flex items-center gap-2">
-                {#if printer.network}
+                {#if printer.added}
                   <Button variant="ghost" size="sm" onclick={() => void remove(printer.name)}>
                     {t('settings.printers.remove')}
                   </Button>
@@ -260,16 +262,30 @@
           </Button>
         </div>
       </form>
+    {:else if addingBluetooth}
+      <AddBluetoothPrinter
+        {refreshKey}
+        onadded={() => {
+          addingBluetooth = false;
+          void load(false);
+        }}
+        oncancel={() => (addingBluetooth = false)}
+      />
     {:else if printers}
-      <Button
-        variant="outline"
-        size="sm"
-        class="self-start"
-        onclick={() => (adding = { name: '', host: '', port: RAW_PORT })}
-      >
-        <PlusIcon class="size-4" />
-        {t('settings.printers.add')}
-      </Button>
+      <div class="flex flex-wrap gap-2">
+        <Button
+          variant="outline"
+          size="sm"
+          onclick={() => (adding = { name: '', host: '', port: RAW_PORT })}
+        >
+          <PlusIcon class="size-4" />
+          {t('settings.printers.add')}
+        </Button>
+        <Button variant="outline" size="sm" onclick={() => (addingBluetooth = true)}>
+          <PlusIcon class="size-4" />
+          {t('settings.printers.addBluetooth')}
+        </Button>
+      </div>
     {/if}
   </Card.Content>
 </Card.Root>

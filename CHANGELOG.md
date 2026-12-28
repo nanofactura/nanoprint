@@ -7,6 +7,23 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-28
+
+### Added
+
+- Bluetooth printers. Add them in the Printers tab, with no driver and no COM port; pages see them by
+  their name, like any other printer. Printers with Bluetooth Low Energy show up when they are on
+  and nearby, with no pairing; those with classic Bluetooth (SPP) are paired in the system's settings
+  first. So far this has been tried with a real printer only over Bluetooth Low Energy on Windows:
+  please report how it goes with yours, above all on Linux and macOS.
+
+### Fixed
+
+- Revoking a site now stops what it is printing on a network printer added in NanoPrint, and
+  removing the printer stops every job going to it. Both used to take effect after the job ended.
+- An automatic update waits for a print job that takes more than five minutes, instead of cutting it
+  off.
+
 ## [0.7.0] - 2026-12-22
 
 ### Added
@@ -175,7 +192,8 @@ First public release.
 - Windows uninstaller cleanup: removes the certificate from the trust store and the signing key
   when the user deletes NanoPrint's data.
 
-[Unreleased]: https://github.com/nanofactura/nanoprint/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/nanofactura/nanoprint/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/nanofactura/nanoprint/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/nanofactura/nanoprint/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/nanofactura/nanoprint/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/nanofactura/nanoprint/compare/v0.4.0...v0.5.0

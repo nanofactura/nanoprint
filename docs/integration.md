@@ -126,8 +126,8 @@ if (!outcome.printed && outcome.waiting) {
   the job if the ticket will be printed again.
 - `qz.printers.getStatus()` sends the current status of each printer listened to as events (`OK`,
   `PAPER_OUT`, `OFFLINE`…), for example to warn before printing.
-- Network printers added in NanoPrint report `COMPLETE` once they take every byte, and no printer
-  status.
+- Network and Bluetooth printers added in NanoPrint report `COMPLETE` once they take every byte, and
+  no printer status.
 - `qz.printers.details()` also gives `jobs`, the number of jobs waiting in each printer's queue.
 - Pages that do not listen work as before; NanoPrint watches nothing for them.
 
@@ -169,7 +169,8 @@ later attempt gets its prompt.
 The decision is remembered for `https://` sites and for `localhost` (development). Other `http://`
 sites are asked again every time NanoPrint starts, because on plain HTTP another machine on the
 network could impersonate them. Every decision, remembered or not, appears in the NanoPrint panel,
-where the user can revoke it at any time; the site's open connections then close.
+where the user can revoke it at any time; the site's open connections then close, and its jobs to
+printers added in NanoPrint stop, even halfway through a ticket.
 
 ## HTTPS pages
 
@@ -239,27 +240,38 @@ Compatibility:
 
 ## Limits
 
-| Limit                       | Value                                                                                                                                                                                           |
-| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Print jobs per site         | 30 per minute; more fail with `Too many print jobs; try again in a minute`                                                                                                                      |
-| Copies per job              | 1 to 10                                                                                                                                                                                         |
-| Message size                | 2 MiB per message                                                                                                                                                                               |
-| Connections per site        | 16 at a time; more are closed right away                                                                                                                                                        |
-| Asking for permission       | Within 30 seconds of connecting (qz-tray.js does it immediately), or the connection closes                                                                                                      |
-| Idle connections            | Closed after 3 minutes without messages. qz-tray.js pings every 60 seconds unless `keepAlive` is 0                                                                                              |
-| Printers                    | Installed in the operating system, or added in NanoPrint as network printers, and offered to sites: by default all but virtual ones (PDF, XPS, fax) and Remote Desktop printers with Easy Print |
-| Printer events              | Up to 64 printers per `startListening` call; a connection that does not read its events loses those past 256 waiting                                                                            |
-| Network printers by address | `{host, port}` must match a network printer the user added in NanoPrint (Printers tab); others fail with `Network printers must be added in NanoPrint first`. Prefer the printer's name         |
+| Limit                       | Value                                                                                                                                                                                                        |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Print jobs per site         | 30 per minute; more fail with `Too many print jobs; try again in a minute`                                                                                                                                   |
+| Copies per job              | 1 to 10                                                                                                                                                                                                      |
+| Message size                | 2 MiB per message                                                                                                                                                                                            |
+| Connections per site        | 16 at a time; more are closed right away                                                                                                                                                                     |
+| Asking for permission       | Within 30 seconds of connecting (qz-tray.js does it immediately), or the connection closes                                                                                                                   |
+| Idle connections            | Closed after 3 minutes without messages. qz-tray.js pings every 60 seconds unless `keepAlive` is 0                                                                                                           |
+| Printers                    | Installed in the operating system, or added in NanoPrint (network and Bluetooth printers), and offered to sites: by default all but virtual ones (PDF, XPS, fax) and Remote Desktop printers with Easy Print |
+| Printer events              | Up to 64 printers per `startListening` call; a connection that does not read its events loses those past 256 waiting                                                                                         |
+| Network printers by address | `{host, port}` must match a network printer the user added in NanoPrint (Printers tab); others fail with `Network printers must be added in NanoPrint first`. Prefer the printer's name                      |
 
 NanoPrint never stores what is printed. Its history keeps the time, site, printer, job name, size
 and result of each job for 30 days. A job succeeds once the system's print queue accepts it, or a
-network printer takes all of its bytes. A page that listens to printer events also learns when the
-job left the queue (see [Knowing whether a ticket printed](#knowing-whether-a-ticket-printed));
-whether paper came out depends on what the printer reports.
+network or Bluetooth printer takes all of its bytes. A page that listens to printer events also
+learns when the job left the queue (see [Knowing whether a ticket
+printed](#knowing-whether-a-ticket-printed)); whether paper came out depends on what the printer
+reports.
 
 A network receipt printer (Ethernet or Wi-Fi) works in two ways: installed in the operating system
 like any other printer, or added in NanoPrint by IP address and port (usually 9100). Added in
 NanoPrint, it needs no driver, and NanoPrint sends it one job at a time.
+
+A Bluetooth receipt printer is added in NanoPrint's Printers tab. Pages use it by its name, like any
+other. Printers with classic Bluetooth (SPP) are paired in the system's settings first; those with
+Bluetooth Low Energy need no pairing. Each job connects to the printer and
+waits two seconds after the last byte, so `qz.print()` takes a few seconds to resolve. It can take
+50 seconds only to reach a printer that does not answer at first: if your page has a time limit of
+its own, make it two minutes for printers whose `connection` is `Bluetooth`, or it will report a
+failure for a ticket that is about to print, and printing it again gives two. Bluetooth Low Energy is
+slow (a few KB per second): keep images small. A job that takes more than five minutes to send, some
+900 KB, is cut short.
 
 Over Remote Desktop, a printer redirected with Easy Print (driver "Remote Desktop Easy Print")
 cannot receive raw data. Install the printer's own driver on the remote computer and turn off the

@@ -12,7 +12,7 @@ use tauri::{AppHandle, Manager, State};
 
 use crate::{
     i18n::{self, Locale},
-    printers::{self, network::NetworkPrinter},
+    printers::{self, bluetooth::BluetoothPrinter, network::NetworkPrinter},
     server::Printer,
     tray,
     ui_error::UiError,
@@ -40,6 +40,8 @@ pub struct Settings {
     pub shared_printers: BTreeMap<String, bool>,
     /// Network printers the user added by address (Printers tab).
     pub network_printers: Vec<NetworkPrinter>,
+    /// Bluetooth printers the user added (Printers tab).
+    pub bluetooth_printers: Vec<BluetoothPrinter>,
     /// Fixed ports, or `None` for the first free one of the ports qz-tray.js clients look for.
     pub insecure_port: Option<u16>,
     pub secure_port: Option<u16>,
@@ -247,7 +249,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             json,
-            r#"{"language":"es","onboarded":true,"sharedPrinters":{},"networkPrinters":[],"insecurePort":null,"securePort":null,"manualUpdates":false,"quietNextStart":false,"installingUpdate":null,"failedUpdate":null}"#
+            r#"{"language":"es","onboarded":true,"sharedPrinters":{},"networkPrinters":[],"bluetoothPrinters":[],"insecurePort":null,"securePort":null,"manualUpdates":false,"quietNextStart":false,"installingUpdate":null,"failedUpdate":null}"#
         );
     }
 

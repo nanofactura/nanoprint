@@ -75,51 +75,12 @@ async fn wait_for_host(connection: &Connection) -> zbus::Result<()> {
 #[cfg(test)]
 mod tests {
     use std::{
-        io::{BufRead, BufReader},
-        process::{Child, Command, Stdio},
         sync::atomic::{AtomicBool, Ordering},
         time::Duration,
     };
 
     use super::*;
-
-    struct Bus {
-        child: Child,
-        address: String,
-    }
-
-    impl Bus {
-        fn new() -> Self {
-            let mut child = Command::new("dbus-daemon")
-                .args(["--session", "--nofork", "--print-address=1"])
-                .stdout(Stdio::piped())
-                .spawn()
-                .expect("tray host tests require dbus-daemon");
-            let mut address = String::new();
-            BufReader::new(child.stdout.take().unwrap())
-                .read_line(&mut address)
-                .unwrap();
-            Self {
-                child,
-                address: address.trim().to_owned(),
-            }
-        }
-
-        async fn connect(&self) -> Connection {
-            zbus::connection::Builder::address(self.address.as_str())
-                .unwrap()
-                .build()
-                .await
-                .unwrap()
-        }
-    }
-
-    impl Drop for Bus {
-        fn drop(&mut self) {
-            self.child.kill().unwrap();
-            self.child.wait().unwrap();
-        }
-    }
+    use crate::test_bus::Bus;
 
     struct Watcher(AtomicBool);
 

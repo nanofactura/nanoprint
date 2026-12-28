@@ -109,7 +109,7 @@ await qz.print(config, [{ type: 'raw', format: 'command', flavor: 'base64', data
     },
     printers: {
       title: 'Impresoras compatibles',
-      text: 'Impresoras térmicas de tickets y comandas que entienden ESC/POS, de 58 u 80 mm, conectadas por USB o por red. ESC/POS es el lenguaje de la gran mayoría de las impresoras de tickets.',
+      text: 'Impresoras térmicas de tickets y comandas que entienden ESC/POS, de 58 u 80 mm, conectadas por USB, por red o por Bluetooth. ESC/POS es el lenguaje de la gran mayoría de las impresoras de tickets.',
       driversTitle: '¿Hace falta un driver?',
       drivers: [
         {
@@ -127,6 +127,10 @@ await qz.print(config, [{ type: 'raw', format: 'command', flavor: 'base64', data
         {
           os: 'Impresora de red',
           text: 'No necesita driver. Agregala en la pestaña Impresoras de NanoPrint con su dirección IP y puerto (casi siempre 9100), y dale una IP fija en el router para que no cambie. También se puede instalar en el sistema como cualquier otra.',
+        },
+        {
+          os: 'Impresora Bluetooth',
+          text: 'No necesita driver. Encendela y agregala en la pestaña Impresoras de NanoPrint. Si no aparece, emparejala antes en la configuración de Bluetooth del sistema.',
         },
       ],
       note: 'NanoPrint no instala drivers: así no necesita permisos de administrador. Las impresoras virtuales (PDF, XPS, fax) no se ofrecen a los sitios.',
@@ -214,11 +218,15 @@ await qz.print(config, [{ type: 'raw', format: 'command', flavor: 'base64', data
         },
         {
           q: '¿Qué impresoras funcionan?',
-          a: 'Impresoras térmicas de tickets y comandas ESC/POS de 58 u 80 mm, por USB o por red: instaladas en el sistema o, las de red, agregadas en NanoPrint con su dirección IP. Desde el panel de NanoPrint podés imprimir una página de prueba y elegir qué impresoras ve cada sitio.',
+          a: 'Impresoras térmicas de tickets y comandas ESC/POS de 58 u 80 mm, por USB, por red o por Bluetooth: instaladas en el sistema o, las de red y las Bluetooth, agregadas en NanoPrint. Desde el panel de NanoPrint podés imprimir una página de prueba y elegir qué impresoras ve cada sitio.',
         },
         {
           q: '¿Tengo que instalar un driver especial?',
-          a: 'No. Una impresora de red se puede agregar en NanoPrint con su dirección IP, sin driver. Si no, la impresora tiene que estar instalada en el sistema operativo, con el driver del fabricante o uno genérico. NanoPrint envía los comandos tal cual.',
+          a: 'No. Una impresora de red se puede agregar en NanoPrint con su dirección IP, y una Bluetooth eligiéndola de una lista, sin driver. Si no, la impresora tiene que estar instalada en el sistema operativo, con el driver del fabricante o uno genérico. NanoPrint envía los comandos tal cual.',
+        },
+        {
+          q: '¿Funciona con impresoras Bluetooth?',
+          a: 'Sí, desde la versión 0.8.0. Encendé la impresora, desconectala de cualquier celular y agregala en la pestaña Impresoras de NanoPrint. Si no aparece, emparejala antes en la configuración de Bluetooth del sistema. En Mac, aceptá cuando macOS pregunte si NanoPrint puede usar Bluetooth. Es una función nueva, que en Linux y macOS todavía no probamos con una impresora real: si la tuya no imprime, contanos en GitHub.',
         },
         {
           q: '¿Una página puede imprimir sin que me dé cuenta?',
@@ -411,6 +419,7 @@ qz.security.setCertificatePromise((resolve) => {
         'Puertos: los mismos que qz-tray.js (`wss://localhost:8181` y `ws://localhost:8182`). Si el usuario elige otros, pasalos en `qz.websocket.connect({ port: … })`.',
         'Límites: 30 trabajos por minuto por sitio, hasta 10 copias por trabajo y mensajes de hasta 2 MiB.',
         'Estado de la impresora: después de `qz.printers.startListening()`, la página se entera de cuándo sus trabajos se imprimen o quedan trabados, y por qué cuando la impresora lo informa (desconectada, sin papel).',
+        'Impresoras Bluetooth: conectarse puede tardar casi un minuto. Si tu página limita la espera de `qz.print()`, dales dos minutos (en `qz.printers.details()` su `connection` es `Bluetooth`); si no, puede avisar un error cuando el ticket todavía va a salir.',
         'Solo impresión directa: archivos, puertos serie, USB, HID e impresión de píxeles, HTML o PDF no están disponibles.',
       ],
     },

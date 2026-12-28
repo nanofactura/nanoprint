@@ -55,26 +55,84 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["h
 url = "2.5"
 
 [target.'cfg(windows)'.dependencies]
+# Bluetooth sockets; already used by tokio.
+socket2 = "0.6"
+# Bluetooth Low Energy, which only WinRT offers; already used by Tauri.
+windows = { version = "0.62", features = [
+  "Devices_Bluetooth_Advertisement",
+  "Devices_Bluetooth_GenericAttributeProfile",
+  "Devices_Enumeration",
+  "Foundation_Collections",
+  "Storage_Streams",
+] }
 windows-native-keyring-store = { version = "1.1", default-features = false }
 windows-sys = { version = "0.101", features = [
+  "Win32_Devices_Bluetooth",
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
   "Win32_Graphics_Printing",
+  "Win32_Networking_WinSock",
   "Win32_Security",
+  "Win32_System_Com",
   "Win32_System_Threading",
 ] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 apple-native-keyring-store = { version = "1", features = ["keychain"] }
+# Bluetooth, which only Apple's frameworks offer. Of the same family as Tauri's own bindings.
+dispatch2 = { version = "0.3", default-features = false, features = ["objc2", "std"] }
+objc2 = "0.6"
+objc2-core-bluetooth = { version = "0.3", default-features = false, features = [
+  "CBAdvertisementData",
+  "CBAttribute",
+  "CBCentralManager",
+  "CBCentralManagerConstants",
+  "CBCharacteristic",
+  "CBManager",
+  "CBPeer",
+  "CBPeripheral",
+  "CBService",
+  "CBUUID",
+  "bitflags",
+  "dispatch2",
+  "std",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+  "NSArray",
+  "NSData",
+  "NSDictionary",
+  "NSError",
+  "NSObject",
+  "NSString",
+  "NSUUID",
+  "NSValue",
+  "std",
+] }
+objc2-io-bluetooth = { version = "0.3", default-features = false, features = [
+  "Bluetooth",
+  "IOBluetoothDevice",
+  "IOBluetoothObject",
+  "IOBluetoothRFCOMMChannel",
+  "IOBluetoothSDPServiceRecord",
+  "IOBluetoothSDPUUID",
+  "objc2",
+  "objc2-foundation",
+  "std",
+] }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 zbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Bluetooth sockets' options; already used by tokio.
+socket2 = "0.6"
+# BlueZ (Bluetooth) and, on arm64, the tray host; already used by the credential store.
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+
 [target.'cfg(all(target_os = "linux", target_arch = "aarch64"))'.dependencies]
 # Match Tauri's tray-icon version; native SNI sends pixels instead of absolute icon filenames.
 tray-icon = { version = "0.25", default-features = false, features = ["ksni"] }
-zbus = { version = "5", default-features = false, features = ["tokio"] }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["macros", "process", "rt-multi-thread"] }
+tokio = { version = "1", features = ["macros", "process", "rt-multi-thread", "test-util"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake"] }

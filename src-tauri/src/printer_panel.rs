@@ -1,22 +1,20 @@
-//! The Printers tab: the printers the system reports and the network printers the user adds,
+//! The Printers tab: the printers the system reports and those the user adds in NanoPrint,
 //! which of them web pages may use, and a test page to check one.
 
-use std::{sync::Arc, time::Instant};
+use std::{future, sync::Arc, time::Instant};
 
 use icu_normalizer::DecomposingNormalizerBorrowed;
 use serde::Serialize;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
 use crate::{
     agent::{self, Destination, PrinterCache},
     i18n::{self, Locale},
-    printers::{
-        self, Limitation,
-        network::{self, Links},
-    },
-    settings::SettingsStore,
+    printers::{self, Limitation, Links, bluetooth, network},
+    settings::{Settings, SettingsStore},
     store::{Event, EventKind, Store},
     ui_error::UiError,
+    updates::Updates,
 };
 
 /// Characters per line on a 58 mm roll, the narrowest common one. Wider rolls fit them too.
@@ -31,13 +29,22 @@ const NORMAL: &[u8] = b"\x1d!\x00\x1bE\x00";
 /// Feeds the paper past the cutter and cuts it partially. Printers without a cutter only feed.
 const FEED_AND_CUT: &[u8] = b"\x1dVB\x04";
 
+/// How NanoPrint reaches a printer the user added.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Added {
+    Network,
+    Bluetooth,
+}
+
 /// A printer as the Printers tab shows it. Mirrors `PrinterView` in `src/lib/agent.ts`.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PrinterView {
     name: String,
     driver: Option<String>,
-    /// The port (Windows) or device the printer is connected to, when the system says.
+    /// The port (Windows) or device the printer is connected to, when the system says. The address
+    /// of a printer the user added.
     connection: Option<String>,
     default: bool,
     /// Whether web pages may see it and print to it.
@@ -45,8 +52,9 @@ pub struct PrinterView {
     /// Why it cannot print raw tickets, if it cannot: not offered to web pages by default, and no
     /// test page.
     limitation: Option<Limitation>,
-    /// Added by the user by address, rather than reported by the system: the tab can remove it.
-    network: bool,
+    /// Set for printers the user added, rather than reported by the system: the tab can remove
+    /// them.
+    added: Option<Added>,
 }
 
 /// The system's printers, those that can print tickets first. `refresh` lists them again instead
@@ -67,15 +75,21 @@ pub async fn list_printers(
         .map_err(unavailable)?
         .into_iter()
         .map(|destination| {
-            let network = matches!(destination, Destination::Network(_));
             let printer = destination.printer();
+            let (added, connection) = match &destination {
+                Destination::System(_) => (None, printer.connection.clone()),
+                Destination::Network(added) => (Some(Added::Network), Some(added.address())),
+                Destination::Bluetooth(added) => {
+                    (Some(Added::Bluetooth), Some(added.address.to_string()))
+                }
+            };
             PrinterView {
                 shared: settings.shares(&printer),
                 limitation: printers::limitation(&printer),
-                network,
+                added,
                 name: printer.name,
                 driver: printer.driver,
-                connection: printer.connection,
+                connection,
                 default: printer.default,
             }
         })
@@ -113,47 +127,100 @@ pub async fn add_network_printer(
 ) -> Result<(), UiError> {
     let printer =
         network::check(&name, &host, port).map_err(|invalid| UiError::new(invalid.code()))?;
-    // Names differing only in case would read as the same printer in the tab and in pages.
-    let same_name = |other: &str| other.to_lowercase() == printer.name.to_lowercase();
-    let system = cache
-        .list(false)
+    let address = printer.address();
+    add(&cache, &settings, &printer.name.clone(), |settings| {
+        settings.network_printers.push(printer);
+    })
+    .await?;
+    log::info!("added the network printer at {address}");
+    Ok(())
+}
+
+/// The Bluetooth devices paired with this computer or nearby, to add one as a printer. Takes some
+/// seconds.
+#[tauri::command]
+pub async fn list_bluetooth_devices() -> Result<Vec<bluetooth::Device>, UiError> {
+    bluetooth::devices().await.map_err(|error| match error {
+        bluetooth::Error::Unavailable => UiError::new("bluetooth_unavailable"),
+        bluetooth::Error::Denied => UiError::new("bluetooth_denied"),
+        error @ bluetooth::Error::System(_) => UiError::with_detail("bluetooth_failed", &error),
+    })
+}
+
+/// Adds a Bluetooth printer. Offered to web pages like any printer that prints tickets.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value.
+pub async fn add_bluetooth_printer(
+    cache: State<'_, Arc<PrinterCache>>,
+    settings: State<'_, SettingsStore>,
+    name: String,
+    address: String,
+    kind: bluetooth::Kind,
+) -> Result<(), UiError> {
+    let printer =
+        bluetooth::check(&name, &address, kind).map_err(|invalid| UiError::new(invalid.code()))?;
+    let address = printer.address;
+    add(&cache, &settings, &printer.name.clone(), |settings| {
+        settings.bluetooth_printers.push(printer);
+    })
+    .await?;
+    log::info!("added the Bluetooth printer at {address}");
+    Ok(())
+}
+
+/// Stores a printer the user adds, unless its `name` is taken.
+async fn add(
+    cache: &PrinterCache,
+    settings: &SettingsStore,
+    name: &str,
+    push: impl FnOnce(&mut Settings),
+) -> Result<(), UiError> {
+    let known = agent::all_printers(cache, &settings.get())
         .await
         .map_err(|error| UiError::with_detail("printers_unavailable", &error))?;
-    if system.iter().any(|known| same_name(&known.name))
-        || settings
-            .get()
-            .network_printers
-            .iter()
-            .any(|known| same_name(&known.name))
+    // Names differing only in case would read as the same printer in the tab and in pages.
+    if known
+        .iter()
+        .any(|known| known.printer().name.to_lowercase() == name.to_lowercase())
     {
         return Err(UiError::new("printer_name_taken"));
     }
-    log::info!("added the network printer at {}", printer.address());
     settings
         .update(|settings| {
             // A choice left by a removed printer with the same name does not carry over.
-            settings.shared_printers.remove(&printer.name);
-            settings.network_printers.push(printer);
+            settings.shared_printers.remove(name);
+            push(settings);
         })
         .map_err(|error| UiError::with_detail("settings", &error))?;
     Ok(())
 }
 
-/// Removes a network printer the user added. Jobs to it are refused from then on.
+/// Removes a printer the user added. The jobs going to it stop, and new ones are refused.
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value.
-pub fn remove_network_printer(
+pub fn remove_printer(
     settings: State<'_, SettingsStore>,
+    links: State<'_, Arc<Links>>,
     name: String,
 ) -> Result<(), UiError> {
+    let removed: Vec<_> = agent::added_printers(&settings.get())
+        .filter(|added| added.printer().name == name)
+        .filter_map(|added| added.address())
+        .collect();
     settings
         .update(|settings| {
             settings
                 .network_printers
                 .retain(|printer| printer.name != name);
+            settings
+                .bluetooth_printers
+                .retain(|printer| printer.name != name);
             settings.shared_printers.remove(&name);
         })
         .map_err(|error| UiError::with_detail("settings", &error))?;
+    for address in removed {
+        links.stop(&address);
+    }
     Ok(())
 }
 
@@ -183,7 +250,8 @@ pub async fn print_test_page(
     let data = test_page(locale, &name, &app.package_info().version.to_string());
     let bytes = data.len();
     let started = Instant::now();
-    let error = agent::send(&links, found, job_name.clone(), data)
+    let _printing = app.state::<Updates>().printing();
+    let failure = agent::send(&links, found, job_name.clone(), data, future::pending())
         .await
         .err();
     let event = Event {
@@ -192,11 +260,11 @@ pub async fn print_test_page(
         job_name: Some(&job_name),
         bytes: Some(bytes),
         duration: Some(started.elapsed()),
-        error: error.as_deref(),
+        error: failure.as_ref().map(|failure| failure.history.as_str()),
     };
-    if let Some(error) = &error {
+    if let Some(failure) = &failure {
         agent::record(&store, EventKind::JobFailed, &event);
-        return Err(UiError::with_detail("print_failed", error));
+        return Err(UiError::with_detail("print_failed", &failure.message));
     }
     agent::record(&store, EventKind::JobPrinted, &event);
     Ok(())
