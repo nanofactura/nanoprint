@@ -58,7 +58,7 @@ url = "2.5"
 # Bluetooth sockets; already used by tokio.
 socket2 = "0.6"
 # Bluetooth Low Energy, which only WinRT offers; already used by Tauri.
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
   "Devices_Bluetooth_Advertisement",
   "Devices_Bluetooth_GenericAttributeProfile",
   "Devices_Enumeration",
@@ -121,7 +121,7 @@ objc2-io-bluetooth = { version = "0.3", default-features = false, features = [
 ] }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
-zbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] }
+zbus-secret-service-keyring-store = { version = "2", features = ["crypto-rust"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Bluetooth sockets' options; already used by tokio.
